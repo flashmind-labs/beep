@@ -202,7 +202,7 @@ impl Listings {
             let folders = folders.clone();
             spawn_blocking(move || found::in_folders(seen, &folders, limit)).await?
         };
-        let mut sessions = self.describe_history(picked, folders).await?;
+        let mut sessions = self.describe_history(picked, Some(folders)).await?;
         sessions.truncate(limit);
 
         Ok(sessions)
@@ -212,18 +212,26 @@ impl Listings {
     /// discovery order, even when a file disappears while describing it.
     pub async fn sessions_page(
         &self,
-        folders: Vec<String>,
+        folders: Option<Vec<String>>,
         limit: u32,
         before: Option<HistoryCursor>,
     ) -> Result<SessionPage> {
         let limit = clamp_limit(limit, DEFAULT_IN_FOLDERS, MAX_IN_FOLDERS);
-        let folders = asked_folders(folders).await?;
+        let folders = match folders {
+            Some(folders) => Some(asked_folders(folders).await?),
+            None => None,
+        };
         let mut seen = self.sightings().await?;
         self.drop_subagents(&mut seen);
+        if folders.is_none() {
+            seen.retain(|s| matches!(s.agent, Agent::Agy | Agent::Claude | Agent::Codex));
+        }
         let (picked, next) = {
             let folders = folders.clone();
-            spawn_blocking(move || found::history_page(seen, &folders, limit, before.as_ref()))
-                .await?
+            spawn_blocking(move || {
+                found::history_page(seen, folders.as_deref(), limit, before.as_ref())
+            })
+            .await?
         };
         let selected: HashSet<_> = picked
             .iter()
@@ -287,7 +295,7 @@ impl Listings {
     async fn describe_history(
         &self,
         picked: Vec<found::Seen>,
-        folders: Vec<PathBuf>,
+        folders: Option<Vec<PathBuf>>,
     ) -> Result<Vec<ExternalSession>> {
         let (claude, others): (Vec<found::Seen>, Vec<found::Seen>) = picked
             .into_iter()
@@ -307,12 +315,14 @@ impl Listings {
         let mut sessions = claude?;
         sessions.extend(others.context("reading the sessions' titles")?);
         self.occupancy.presence().merge(&mut sessions);
-        let mut sessions = spawn_blocking(move || {
-            let mut under = found::Under::new(&folders);
-            sessions.retain(|session| under.has(Path::new(&session.cwd)));
-            sessions
-        })
-        .await?;
+        if let Some(folders) = folders {
+            sessions = spawn_blocking(move || {
+                let mut under = found::Under::new(&folders);
+                sessions.retain(|session| under.has(Path::new(&session.cwd)));
+                sessions
+            })
+            .await?;
+        }
 
         for session in &mut sessions {
             if session.taken_over.is_none() {
@@ -349,7 +359,7 @@ impl Listings {
         Ok(sessions)
     }
 
-    pub(super) async fn raw_external_of(
+    pub(crate) async fn raw_external_of(
         &self,
         agent: &str,
         limit: u32,
@@ -488,6 +498,11 @@ impl Listings {
                         && !session.id.as_ref().starts_with("subagent:")
                         && let Some(file) = file
                     {
+                        let file = if agent == Agent::Agy {
+                            found::agy::presence_file(file)
+                        } else {
+                            file
+                        };
                         files.insert(file, session.id.clone());
                     }
                     session
@@ -497,6 +512,14 @@ impl Listings {
             (sessions, files)
         })
         .await?;
+        let rollouts: HashMap<_, _> = if agent == Agent::Codex {
+            files
+                .iter()
+                .map(|(path, id)| (id.clone(), path.clone()))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let held = self.occupancy.held_files(files).await;
 
         for found in &mut sessions {
@@ -518,6 +541,38 @@ impl Listings {
         sessions.retain(|found| {
             found.agent == agent.as_ref() && only.as_ref().is_none_or(|id| found.id == *id)
         });
+        if agent == Agent::Agy && sessions.iter().any(|row| row.presence.is_live()) {
+            let states = spawn_blocking(found::agy::live_states).await?;
+            for row in &mut sessions {
+                if row.presence.is_live()
+                    && let Some(working) = states.get(&row.id)
+                {
+                    row.presence = if *working {
+                        Presence::Working
+                    } else {
+                        Presence::Waiting
+                    };
+                }
+            }
+        }
+        if !rollouts.is_empty() {
+            sessions = spawn_blocking(move || {
+                for row in &mut sessions {
+                    if matches!(row.presence, Presence::Running | Presence::Recent)
+                        && let Some(path) = rollouts.get(&row.id)
+                        && let Some(working) = found::codex::working(path)
+                    {
+                        row.presence = if working {
+                            Presence::Working
+                        } else {
+                            Presence::Waiting
+                        };
+                    }
+                }
+                sessions
+            })
+            .await?;
+        }
         sessions.sort_by_key(|session| Reverse(session.last_activity));
 
         if only.is_none() {

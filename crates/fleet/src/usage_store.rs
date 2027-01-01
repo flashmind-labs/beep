@@ -216,13 +216,18 @@ impl UsageStore {
 
     /// Keeps `plan`, as `machine` read it, when it is the freshest of its account. Whether what
     /// the plans show changed.
-    pub(crate) fn hear(&self, machine: &str, plan: &PlanUsage) -> Result<bool> {
+    pub(crate) fn hear(
+        &self,
+        machine: &str,
+        plan: &PlanUsage,
+        preferred: Option<&str>,
+    ) -> Result<bool> {
         let Some(plan) = plan_limits(machine, plan) else {
             return Ok(false);
         };
         let db = self.db();
         let held = read_limits(&db)?;
-        let merged = freshest(held.iter().cloned().chain([plan]));
+        let merged = freshest(held.iter().cloned().chain([plan]), preferred);
 
         if merged != held {
             db.execute(
@@ -478,20 +483,27 @@ fn plan_limits(machine: &str, plan: &PlanUsage) -> Option<PlanLimits> {
         windows,
         credits: plan.credits.clone(),
         account: plan.account.clone(),
+        email: plan.email.clone(),
     })
 }
 
 /// The freshest report of each agent's account: Claude Code, then Codex, then the others, each
 /// default account before its named ones.
-fn freshest(plans: impl IntoIterator<Item = PlanLimits>) -> Vec<PlanLimits> {
-    let mut by_agent: BTreeMap<(AgentSlug, Option<AccountName>), PlanLimits> = BTreeMap::new();
+fn freshest(
+    plans: impl IntoIterator<Item = PlanLimits>,
+    preferred: Option<&str>,
+) -> Vec<PlanLimits> {
+    let mut by_agent: BTreeMap<(AgentSlug, Option<AccountName>, Option<String>), PlanLimits> =
+        BTreeMap::new();
 
+    let priority = |plan: &PlanLimits| (Some(plan.machine_name.as_str()) == preferred, plan.as_of);
     for plan in plans {
-        let key = (plan.agent.clone(), plan.account.clone());
+        let machine = (plan.agent == AgentSlug::AGY).then(|| plan.machine_name.clone());
+        let key = (plan.agent.clone(), plan.account.clone(), machine);
 
         if by_agent
             .get(&key)
-            .is_none_or(|held| plan.as_of >= held.as_of)
+            .is_none_or(|held| priority(&plan) >= priority(held))
         {
             by_agent.insert(key, plan);
         }
@@ -518,6 +530,7 @@ fn same_limits(a: &[PlanLimits], b: &[PlanLimits]) -> bool {
         && a.iter().zip(b).all(|(left, right)| {
             left.agent == right.agent
                 && left.account == right.account
+                && left.email == right.email
                 && left.plan == right.plan
                 && left.machine_name == right.machine_name
                 && left.windows == right.windows

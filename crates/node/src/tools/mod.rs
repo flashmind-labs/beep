@@ -41,6 +41,7 @@ pub(crate) mod harness;
 mod machines;
 mod media;
 pub(crate) mod peer_tools;
+mod project_chat;
 pub(crate) mod review;
 mod routine;
 mod send;
@@ -297,6 +298,9 @@ async fn connection(
         return Ok(());
     }
 
+    if line.starts_with("{\"project_chat\":") {
+        return project_chat::serve(&node.node, &launch.dir, &line, reader, write).await;
+    }
     let hello: Hello = serde_json::from_str(&line).context("not an MCP hello")?;
 
     if !launch.verify(&hello.session, &hello.token) {

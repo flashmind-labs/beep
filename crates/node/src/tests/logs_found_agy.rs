@@ -42,7 +42,8 @@ fn a_pasted_picture_is_named_once_by_its_copy() {
     }
     drop(conn);
 
-    let log = read_transcript(&database).expect("read");
+    let memos = Memos::default();
+    let log = transcript(&database, &memos).expect("read");
     let said: Vec<&str> = log
         .entries
         .iter()
@@ -55,4 +56,17 @@ fn a_pasted_picture_is_named_once_by_its_copy() {
             "Again\n\n@/srv/uploads/image.png".to_owned()
         ]
     );
+
+    let conn = rusqlite::Connection::open(&database).unwrap();
+    conn.execute(
+        "INSERT INTO steps VALUES (2, ?1, ?2, ?3)",
+        rusqlite::params![USER, SUCCEEDED, user_step("Next", &[])],
+    )
+    .unwrap();
+    let appended = transcript(&database, &memos).unwrap();
+    assert_eq!(appended.entries.len(), 3);
+    assert_eq!(appended.entries[2].text, "Next");
+    conn.execute("DELETE FROM steps WHERE idx >= 1", [])
+        .unwrap();
+    assert_eq!(transcript(&database, &memos).unwrap().entries.len(), 1);
 }

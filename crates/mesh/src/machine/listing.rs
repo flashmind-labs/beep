@@ -25,7 +25,7 @@ use tokio::time::timeout;
 /// How long one request to a node may take.
 pub const NODE_LIMIT: Duration = Duration::from_secs(3);
 /// The agents whose outside sessions are listed, and how many of each.
-const EXTERNAL_AGENTS: [&str; 3] = ["claude", "codex", "flsh"];
+const EXTERNAL_AGENTS: [&str; 4] = ["claude", "codex", "agy", "flsh"];
 const EXTERNAL_LIMIT: u32 = 20;
 /// The page size used when draining every page of project history.
 pub const MAX_PROJECT_SESSIONS: usize = 50;
@@ -92,7 +92,7 @@ pub async fn outside_sessions<S: Sessions + ?Sized>(node: &S, host: &Host) -> Ve
         .await
         .into_iter()
         .flatten()
-        .filter(|session| session.taken_over.is_none() && runs_now(session, SystemTime::now()))
+        .filter(|session| session.taken_over.is_none() && runs_now(session))
         .map(|session| external_session(host, session))
         .collect()
 }
@@ -321,25 +321,18 @@ pub struct Host {
     pub name: String,
 }
 
-/// How long a session waiting for the user stays among those running now
-/// after its last entry.
-pub const IDLE_SHOWN: Duration = Duration::from_secs(24 * 60 * 60);
-
 fn unix(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds)
 }
 
-/// Whether a session started outside Beep shows as running now: a process
-/// runs it, and it is in a turn or was active within `IDLE_SHOWN`. A
-/// terminal left open for days on an answered prompt is not.
-fn runs_now(session: &ExternalSession, now: SystemTime) -> bool {
-    match session.presence {
-        Presence::Working | Presence::Running => true,
-        Presence::Waiting => now
-            .duration_since(unix(session.last_activity))
-            .is_ok_and(|idle| idle < IDLE_SHOWN),
-        _ => false,
-    }
+/// A live process waiting for input stays visible until it closes. A recent
+/// transcript alone is not evidence of a running process.
+fn runs_now(session: &ExternalSession) -> bool {
+    (session.presence == Presence::Recent && session.pid.is_some())
+        || matches!(
+            session.presence,
+            Presence::Working | Presence::Running | Presence::Waiting
+        )
 }
 
 /// A session Beep started; its `last_activity` is when it last ran, or its
@@ -393,7 +386,7 @@ pub fn external_session(host: &Host, session: ExternalSession) -> MachineSession
         changes: None,
         account: None,
         persona: session.persona,
-        place: None,
+        place: session.place,
         continues: session.continues,
     }
 }
@@ -446,7 +439,7 @@ pub fn apply_presence(
 pub fn past_session(host: &Host, session: ExternalSession) -> MachineSession {
     let status = if session.taken_over.is_some() {
         AgentStatus::Running {}
-    } else if runs_now(&session, SystemTime::now()) {
+    } else if runs_now(&session) {
         presence_status(session.presence)
     } else {
         AgentStatus::Ended {}
@@ -474,7 +467,7 @@ pub fn past_session(host: &Host, session: ExternalSession) -> MachineSession {
         changes: None,
         account: None,
         persona: session.persona,
-        place: None,
+        place: session.place,
         continues: session.continues,
     }
 }

@@ -206,12 +206,19 @@ impl Occupancy {
 
         let stores = self.stores().clone();
         let id = found.id.clone();
-        let file = tokio::task::spawn_blocking(move || stores.file(Some(agent), &id))
-            .await
-            .unwrap_or_else(|e| {
-                log::warn!("could not find the session's file: {e}");
-                None
-            });
+        let file = tokio::task::spawn_blocking(move || {
+            let file = stores.file(Some(agent), &id)?;
+            Some(if agent == Agent::Agy {
+                crate::logs::found::agy::presence_file(file)
+            } else {
+                file
+            })
+        })
+        .await
+        .unwrap_or_else(|e| {
+            log::warn!("could not find the session's file: {e}");
+            None
+        });
         let Some(file) = file else {
             return found.presence;
         };

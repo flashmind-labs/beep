@@ -114,3 +114,137 @@ async fn a_named_account_replaces_the_default_token() {
     assert!(held);
     assert!(!codex_held);
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn native_subscription_profiles_isolate_credentials() {
+    use crate::agents::profiles;
+    let folder = tempfile::tempdir().unwrap();
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let cli = folder.path().join("agy");
+    fs::write(&cli, r#"#!/bin/sh
+set -eu
+if [ "$1" = login ]; then
+    echo 'Signed in as work@example.test'
+    exit 0
+fi
+test "$1" = acp && test -d "$(dirname "$5")" && test "$(cd "$(dirname "$5")" && pwd -P)" = "$(pwd -P)" || exit 1
+echo "$PWD" > "$(dirname "$0")/scratch"
+read -r init
+echo '{"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"_meta":{"antigravity":{"tier":true}}}}}'
+read -r request
+case "$request" in *session/new*) ;; *) exit 1 ;; esac
+echo '{"jsonrpc":"2.0","id":2,"result":{"_meta":{"antigravity":{"tier":{"name":"Google AI Ultra"}}}}}'
+"#).unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let identity = profiles::identity(&cli, "agy", None).await.unwrap();
+    assert_eq!(serde_json::json!(identity)["plan"], "Google AI Ultra");
+    let scratch = fs::read_to_string(folder.path().join("scratch")).unwrap();
+    assert!(!std::path::Path::new(scratch.trim()).exists());
+
+    let mut agy = tokio::process::Command::new("agy");
+    assert!(profiles::native_env(&mut agy, "agy", folder.path()).is_err());
+    for (agent, variable, secret) in [
+        ("claude", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"),
+        ("codex", "CODEX_HOME", "CODEX_ACCESS_TOKEN"),
+    ] {
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.env(secret, "default-token");
+        profiles::native_env(&mut command, agent, folder.path()).unwrap();
+        let result = command
+            .arg("-c")
+            .arg(format!(
+                "test -z \"${secret}\" && printf %s \"${variable}\""
+            ))
+            .output()
+            .await
+            .unwrap();
+        assert!(result.status.success());
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap(),
+            folder.path().to_string_lossy()
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "Run directly under the Mac login. The nextest scratch HOME has no login Keychain."]
+fn antigravity_profiles_round_trip_through_keychain_and_release_ram() {
+    use crate::agents::profiles::Lease;
+    use std::fs;
+    let root = tempfile::tempdir().unwrap();
+    crate::agents::profiles::init(root.path(), "test.beep.keychain").unwrap();
+    let profile = root.path().join(uuid::Uuid::new_v4().to_string());
+    let file = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
+    let login = Lease::open(&profile, true, true).unwrap();
+    let first = login.home.clone();
+    assert_ne!(first, profile);
+    fs::write(first.join(file), b"test-only").unwrap();
+    login.commit(false).unwrap();
+    drop(login);
+    assert!(!first.exists());
+    assert!(!profile.join(file).exists());
+    let session = Lease::open(&profile, false, false).unwrap();
+    let usage = Lease::open(&profile, false, false).unwrap();
+    assert_eq!(session.home, usage.home);
+    assert_eq!(fs::read(usage.home.join(file)).unwrap(), b"test-only");
+    assert!(Lease::open(&profile, false, true).is_err());
+    fs::write(session.home.join(file), b"updated").unwrap();
+    drop(usage);
+    drop(session);
+    let logout = Lease::open(&profile, false, true).unwrap();
+    assert_eq!(fs::read(logout.home.join(file)).unwrap(), b"updated");
+    logout.commit(true).unwrap();
+    drop(logout);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn codex_subscription_is_shown_only_for_the_matching_native_account() {
+    use crate::agents::profiles;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use serde_json::json;
+    use std::{fs, os::unix::fs::PermissionsExt, str::FromStr};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let name =
+        beep_proto::AccountName::from_str(&format!("period-{}", std::process::id())).unwrap();
+    assert!(profiles::home("codex", &name).is_err());
+    profiles::init(scratch.path(), "test.beep.codex").unwrap();
+    let dir = profiles::home("codex", &name).unwrap();
+    fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join(".enabled"), "").unwrap();
+    let cli = scratch.path().join("codex");
+    fs::write(
+        &cli,
+        r#"#!/bin/sh
+read -r init
+echo '{"id":1,"result":{}}'
+read -r initialized
+read -r account
+echo '{"id":2,"result":{"account":{"email":"work@example.test","planType":"pro"}}}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let until = "2099-02-18T12:00:00Z";
+    for (owner, expected) in [
+        ("work@example.test", Some(until)),
+        ("other@example.test", None),
+    ] {
+        let claims = json!({"email":owner, "https://api.openai.com/auth":{
+            "chatgpt_account_id":"work", "chatgpt_plan_type":"pro", "chatgpt_subscription_active_until":until
+        }});
+        let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+        let auth =
+            json!({"tokens":{"account_id":"work","id_token":format!("test.{payload}.test")}});
+        fs::write(dir.join("auth.json"), auth.to_string()).unwrap();
+        let identity = profiles::identity(&cli, "codex", Some(&name))
+            .await
+            .unwrap();
+        assert_eq!(json!(identity)["active_until"].as_str(), expected);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

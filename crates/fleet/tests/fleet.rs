@@ -659,6 +659,11 @@ async fn github() -> String {
             const RUN: &str = r#"{"id":77,"name":"CI","run_number":5,"event":"push","status":"in_progress","head_branch":"main","actor":{"login":"octo"}}"#;
             let body = if head.starts_with("GET /user/orgs") {
                 r#"[{"login":"acme"}]"#.to_owned()
+            } else if head.starts_with("GET /user/repos?") {
+                r#"[{"full_name":"octo/mine","updated_at":"2026-01-01T00:00:00Z"},
+                    {"full_name":"ACME/widget","updated_at":"2026-01-02T00:00:00Z"},
+                    {"full_name":"other/team","updated_at":"2026-01-03T00:00:00Z"}]"#
+                    .to_owned()
             } else if head.starts_with("GET /repos/acme/widget/actions/runs/77/jobs") {
                 r#"{"jobs":[{"id":3,"name":"Build","status":"in_progress","steps":[{"name":"Run tests","status":"in_progress","number":1}]}]}"#.to_owned()
             } else if head.starts_with("GET /repos/acme/widget/actions/runs/77") {
@@ -729,6 +734,53 @@ async fn a_saved_github_token_reaches_every_node_and_no_log_and_a_removed_one_le
     assert_eq!(accounts.len(), 1);
     assert!(accounts[0].default);
     assert_eq!(accounts[0].orgs, ["acme"]);
+    studio
+        .set_github_orgs(&saved.id, Some(vec!["other".into()]))
+        .await
+        .expect_err("unknown owner");
+    studio
+        .set_github_orgs(&saved.id, Some(vec![]))
+        .await
+        .expect("personal only");
+    until(&f.laptop.mesh, |_| {
+        laptop
+            .github_accounts()
+            .first()
+            .is_some_and(|a| a.enabled_orgs == Some(vec![]))
+    })
+    .await;
+    assert_eq!(laptop.github_accounts()[0].orgs, ["acme"]);
+    let hosts = studio.host_repos().await.expect("personal repos");
+    assert_eq!(hosts[0].repos.len(), 1);
+    assert_eq!(hosts[0].repos[0].name, "octo/mine");
+    until(&f.build.mesh, |mesh| {
+        let keys = mesh.scan("credential/");
+        keys.len() == 2
+            && keys
+                .iter()
+                .all(|(_, bytes)| match Credential::from_bytes(bytes) {
+                    Ok(Credential::Env(env)) => env.name == "BEEP_GH_TOKEN_OCTO",
+                    Ok(Credential::ScopedGitHub { enabled, .. }) => enabled.is_empty(),
+                    _ => false,
+                })
+    })
+    .await;
+
+    studio
+        .set_github_orgs(&saved.id, Some(vec!["acme".into()]))
+        .await
+        .expect("enable acme");
+    let hosts = studio.host_repos().await.expect("selected repos");
+    assert_eq!(hosts[0].repos.len(), 2);
+    assert_eq!(hosts[0].repos[0].name, "ACME/widget");
+    studio
+        .set_github_orgs(&saved.id, None)
+        .await
+        .expect("restore all");
+    assert_eq!(
+        studio.host_repos().await.expect("all repos")[0].repos.len(),
+        3
+    );
 
     studio
         .remove_credential(&saved.id)
@@ -869,6 +921,7 @@ async fn usage_sums_every_machine_and_keeps_it() {
             }],
             credits: Vec::new(),
             account: None,
+            email: None,
             at,
         },
     };

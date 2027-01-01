@@ -93,22 +93,23 @@ pub struct AccountsView {
     codex_key: Option<TokenView>,
     machines: Vec<MachineView>,
     named: Vec<NamedView>,
+    native_profiles: bool,
 }
 
 /// A named account of a coding agent, such as Claude Code's `Work`.
 #[derive(Debug, Serialize)]
 pub struct NamedView {
-    agent: AgentAccount,
+    agent: String,
     name: AccountName,
-    token: TokenView,
+    token: Option<TokenView>,
 }
 
 impl From<NamedAgentToken> for NamedView {
     fn from(named: NamedAgentToken) -> Self {
         Self {
-            agent: named.agent,
+            agent: named.agent.as_ref().to_owned(),
             name: named.name,
-            token: named.token.into(),
+            token: Some(named.token.into()),
         }
     }
 }
@@ -147,6 +148,160 @@ fn agent(slug: &str) -> Result<AgentAccount> {
     AgentAccount::from_str(slug).map_err(|_| refused("Beep keeps no token for that agent"))
 }
 
+fn named_views(tokens: Vec<NamedAgentToken>) -> Vec<NamedView> {
+    let named = tokens.into_iter().map(NamedView::from);
+    #[cfg(target_os = "macos")]
+    let named = named.chain(
+        beep_node::agents::profiles::AGENTS
+            .into_iter()
+            .flat_map(|agent| {
+                beep_node::agents::profiles::names(agent)
+                    .into_iter()
+                    .map(move |name| NamedView {
+                        agent: agent.to_owned(),
+                        name,
+                        token: None,
+                    })
+            }),
+    );
+    named.collect()
+}
+
+pub async fn agent_profile_identity(
+    agent: String,
+    name: Option<String>,
+) -> Result<Option<serde_json::Value>> {
+    #[cfg(target_os = "macos")]
+    if beep_node::agents::profiles::available()
+        && beep_node::agents::profiles::AGENTS.contains(&agent.as_str())
+        && let Some(program) = find_tool(&agent)
+    {
+        let account = name.as_deref().map(AccountName::from_str).transpose()?;
+        return Ok(
+            beep_node::agents::profiles::identity(&program, &agent, account.as_ref())
+                .await
+                .map(|value| serde_json::json!(value)),
+        );
+    }
+    let _ = (agent, name);
+    Ok(None)
+}
+
+/// Sign in through the native CLI. For extra Antigravity accounts Beep
+/// stores the CLI credentials in the Mac Keychain between sessions.
+pub async fn agent_profile(
+    agent: String,
+    fleet: State<Arc<Session>>,
+    app: App,
+    sign_in: State<ClaudeSignIn>,
+    name: String,
+    logout: bool,
+) -> Result<()> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, fleet, agent, sign_in, name, logout);
+        Err(refused("Native profiles require a Mac"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::{fs, os::unix::fs::DirBuilderExt};
+        let name = AccountName::from_str(&name)?;
+        let home = beep_node::agents::profiles::home(&agent, &name)?;
+        if !logout
+            && desk(&fleet)
+                .await?
+                .named_agent_tokens()
+                .iter()
+                .any(|t| t.agent.as_ref() == agent && t.name == name)
+        {
+            return Err(refused("Choose another account name"));
+        }
+        let (login, status, sign_out): (&[&str], &[&str], &[&str]) = match agent.as_str() {
+            "claude" => (
+                &["auth", "login", "--claudeai"],
+                &["auth", "status"],
+                &["auth", "logout"],
+            ),
+            "agy" => (&["login"], &["login", "--status"], &["logout"]),
+            "codex" => (&["login"], &["login", "status"], &["logout"]),
+            _ => return Err(refused("Unsupported agent")),
+        };
+        let marker = home.join(".enabled");
+        let program = find_tool(&agent)
+            .ok_or_else(|| refused("Install this agent’s CLI on your Mac first"))?;
+        let mut cancelled = sign_in.start_with("Another sign-in is already running")?;
+        if home.is_symlink() || marker.is_symlink() || home.join(".signed-out").is_symlink() {
+            return Err(refused("Invalid profile folder"));
+        }
+        if marker.is_file() != logout {
+            return Err(refused(if logout {
+                "Profile is no longer active"
+            } else {
+                "Choose another account name"
+            }));
+        }
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&home)
+            .context("Could not create the profile")?;
+        let lease = (agent == "agy")
+            .then(|| beep_node::agents::profiles::Lease::open(&home, !logout, true))
+            .transpose()?;
+        let run = async |args: &[&str]| {
+            let mut cmd = Command::new(&program);
+            if let Some(lease) = &lease {
+                lease.apply(&mut cmd);
+            } else {
+                beep_node::agents::profiles::native_env(&mut cmd, &agent, &home)?;
+            }
+            cmd.args(args)
+                .current_dir(&home)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .status()
+                .await
+                .context("Could not run the CLI")
+        };
+        let change = async {
+            if logout {
+                if !run(sign_out).await?.success() {
+                    return Err(refused("The CLI could not sign out"));
+                }
+                if let Some(lease) = &lease {
+                    lease.commit(true)?;
+                }
+                fs::rename(&marker, home.join(".signed-out"))
+                    .context("Could not disable the profile")?;
+            } else {
+                if !run(login).await?.success() || !run(status).await?.success() {
+                    return Err(refused("The CLI did not confirm sign-in. Try again."));
+                }
+                if let Some(lease) = &lease {
+                    lease.commit(false)?;
+                }
+                if home.join(".signed-out").exists() {
+                    fs::rename(home.join(".signed-out"), &marker)
+                        .context("Could not restore the profile")?;
+                } else {
+                    fs::write(&marker, []).context("Could not enable the profile")?;
+                }
+            }
+            Ok::<(), DesktopError>(())
+        };
+        select! {
+            _ = watched::wait_for(&mut cancelled, |stop| *stop) => Err(refused("Sign-in cancelled")),
+            result = timeout(if logout { Duration::from_secs(30) } else { SIGN_IN_LIMIT }, change) =>
+                result.map_err(|_| refused("The CLI timed out"))?,
+        }?;
+        drop(lease);
+        accounts_changed(&app, &agent);
+        Ok(())
+    }
+}
+
 /// The agents' tokens and machines.
 pub async fn agent_accounts(fleet: State<Arc<Session>>) -> Result<Option<AccountsView>> {
     let AgentAccounts {
@@ -159,14 +314,18 @@ pub async fn agent_accounts(fleet: State<Arc<Session>>) -> Result<Option<Account
         claude: claude.map(Into::into),
         codex_key: codex_key.map(Into::into),
         machines: machines.into_iter().map(Into::into).collect(),
-        named: named.into_iter().map(Into::into).collect(),
+        named: named_views(named),
+        #[cfg(target_os = "macos")]
+        native_profiles: beep_node::agents::profiles::available(),
+        #[cfg(not(target_os = "macos"))]
+        native_profiles: false,
     }))
 }
 
 /// The named accounts alone, for the start form: no machine is asked.
 pub async fn agent_account_names(fleet: State<Arc<Session>>) -> Result<Vec<NamedView>> {
     let named = desk(&fleet).await?.named_agent_tokens();
-    Ok(named.into_iter().map(Into::into).collect())
+    Ok(named_views(named))
 }
 
 /// Saves a pasted token for `agent` (`claude` or `codex`), as its account
@@ -198,6 +357,13 @@ async fn save(
     name: Option<&str>,
     secret: SecretText,
 ) -> Result<TokenView> {
+    #[cfg(target_os = "macos")]
+    if let Some(name) = name
+        && beep_node::agents::profiles::names(agent.as_ref())
+            .contains(&AccountName::from_str(name)?)
+    {
+        return Err(refused("Choose another account name"));
+    }
     let saved = desk(fleet)
         .await?
         .save_agent_token(agent.as_ref(), name, &secret)

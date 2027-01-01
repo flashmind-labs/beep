@@ -384,7 +384,7 @@ function drawExtras(c: StartComposer) {
       ? <BaseInput value={f.base ?? ""} placeholder={base} change={value => { f.base = value.trim() || null; drawExtras(c); }} keyDown={baseKey} leave={() => { if (AG.form.baseTyping) { AG.form.baseTyping = false; drawParts(); } }} />
       : <BaseChoice base={base} open={f.open === "base"} button={baseButton} toggle={toggleBase} />
     : null;
-  const account = accountsOf(f.agent).length ? <AccountChoice account={formAccount()} open={f.open === "account"} button={accountButton} toggle={toggleAccount} /> : null;
+  const account = accountsOf(f.agent).length || projectAccount(f.project ?? null, f.agent) ? <AccountChoice account={projectAccount(f.project ?? null, f.agent)} open={f.open === "account"} button={accountButton} toggle={toggleAccount} /> : null;
   c.update({ extras: <>{folder}{branch}{account}</> });
 }
 
@@ -699,12 +699,15 @@ export async function startAgent() {
     keepMachine(f.project, machine);
     const prompt = await attachments.files.prompt(composeMessage(typed), machine, root);
     const accounts = await loadAccountNames();
+    if (account && !accounts.some(named => named.agent === agent && named.name === account)) {
+      throw new Error(`Account ${account} is unavailable. Choose an account before starting.`);
+    }
 
     view.phase = { kind: "starting" };
     if (showing() && hasFiles) composer.update({ progress: "Starting the agent…" });
     const started = await start({
       machine, agent, cwd: cwd || null, prompt, images, model, effort, fast: agent === "codex" ? fast : null, checkout, assistant: false,
-      account: accounts.some(named => named.agent === agent && named.name === account) ? account : null,
+      account,
     });
 
     attachments.clear();

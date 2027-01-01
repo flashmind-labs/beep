@@ -28,15 +28,30 @@ pub struct GitHubLogin {
     pub login: String,
     /// The orgs the token could see when it was saved.
     pub orgs: Vec<String>,
+    pub enabled_orgs: Option<Vec<String>>,
     /// The account machines get as `GH_TOKEN`.
     pub default: bool,
 }
 
 impl GitHubLogin {
+    pub fn allows(&self, owner: &str) -> bool {
+        self.enabled_orgs.as_ref().is_none_or(|_| self.owns(owner))
+    }
+
+    pub fn allows_repo(&self, repo: &str) -> bool {
+        repo.split_once('/')
+            .is_some_and(|(owner, _)| self.allows(owner))
+    }
+
     /// Whether `owner` is this account or one of its orgs.
     fn owns(&self, owner: &str) -> bool {
         self.login.eq_ignore_ascii_case(owner)
-            || self.orgs.iter().any(|org| org.eq_ignore_ascii_case(owner))
+            || self
+                .enabled_orgs
+                .as_ref()
+                .unwrap_or(&self.orgs)
+                .iter()
+                .any(|org| org.eq_ignore_ascii_case(owner))
     }
 }
 
@@ -50,7 +65,7 @@ pub fn github_for<'a>(opened: &'a [Opened], owner: &str) -> Option<&'a Opened> {
     accounts()
         .find(|(_, login)| login.login.eq_ignore_ascii_case(owner))
         .or_else(|| accounts().find(|(_, login)| login.owns(owner)))
-        .or_else(|| accounts().find(|(_, login)| login.default))
+        .or_else(|| accounts().find(|(_, login)| login.default && login.allows(owner)))
         .map(|(opened, _)| opened)
 }
 

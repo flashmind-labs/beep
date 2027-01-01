@@ -29,8 +29,8 @@ use std::{
 };
 
 const TRAJECTORY: &str = "SELECT data FROM trajectory_metadata_blob LIMIT 1";
-const STEPS: &str = "SELECT step_type, status, step_payload FROM steps
-     WHERE step_type IN (14, 15, 17, 23, 132) ORDER BY idx";
+const STEPS: &str = "SELECT step_type, status, step_payload, idx FROM steps
+     WHERE idx >= ?1 AND step_type IN (14, 15, 17, 23, 132) ORDER BY idx";
 const HAS_STEPS: &str = "SELECT EXISTS (SELECT 1 FROM steps)";
 const TITLES: &str = "SELECT conversation_id, title FROM conversation_summaries WHERE title != ''";
 /// A conversation's first stretch of what the user said, for one with no title.
@@ -107,6 +107,19 @@ pub(crate) fn sessions(root: &Path, memos: &Memos) -> Vec<Seen> {
 /// The database of conversation `id` in the conversations folder `root`.
 pub(crate) fn database(root: &Path, id: &SessionId) -> PathBuf {
     root.join(format!("{}.db", id.as_ref()))
+}
+
+/// Idle clients close SQLite, but hold this lock until they exit. Older
+/// clients have only the database. A lock file alone never implies activity.
+pub(crate) fn presence_file(database: PathBuf) -> PathBuf {
+    let lock = database.parent().and_then(Path::parent).and_then(|root| {
+        Some(
+            root.join("presence")
+                .join(database.file_stem()?)
+                .with_extension("lock"),
+        )
+    });
+    lock.filter(|path| path.is_file()).unwrap_or(database)
 }
 
 /// Formats `path` as a `file://` URI matching Antigravity's convention on Unix
@@ -284,34 +297,61 @@ impl AgyTranscript {
 }
 
 pub(crate) fn transcript(database: &Path, memos: &Memos) -> rusqlite::Result<Arc<AgyTranscript>> {
-    memos
-        .agy_logs
-        .read_database(database, || read_transcript(database).map(Arc::new))
+    memos.agy_logs.read_database_since(database, |prior| {
+        let mut conn = open_database(database)?;
+        let snapshot = conn.transaction()?;
+        let mut log = prior.unwrap_or_default();
+        refresh_transcript(&snapshot, Arc::make_mut(&mut log))?;
+        Ok(log)
+    })
 }
 
-/// Read the conversation and link invocation results to their initiating calls.
-fn read_transcript(database: &Path) -> rusqlite::Result<AgyTranscript> {
-    let conn = open_database(database)?;
+/// Re-decode the active turn, including in-place edits to streaming replies.
+/// Rewinds and replaced turn boundaries invalidate the retained prefix.
+fn refresh_transcript(
+    conn: &rusqlite::Connection,
+    log: &mut AgyTranscript,
+) -> rusqlite::Result<()> {
+    let mut start = 0;
+    if let Some((idx, offset, payload)) = log.checkpoint.take() {
+        let valid: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM steps WHERE idx=?1 AND step_type=14 AND step_payload=?2)
+             AND EXISTS(SELECT 1 FROM steps WHERE idx=?3)",
+            rusqlite::params![idx, payload, log.last_step],
+            |r| r.get(0),
+        )?;
+        if valid {
+            start = idx;
+            log.entries.truncate(offset);
+            log.spawns.retain(|_, spawn| spawn.entry < offset);
+        }
+    }
+    if start == 0 {
+        *log = AgyTranscript::default();
+    }
     let mut statement = conn.prepare(STEPS)?;
-    let rows = statement.query_map([], |row| {
-        Ok((
-            row.get::<_, Option<i64>>(0)?,
-            row.get::<_, Option<i64>>(1)?,
-            row.get::<_, Option<Vec<u8>>>(2)?,
-        ))
-    })?;
-    let mut log = AgyTranscript::default();
+    let mut rows = statement.query([start])?;
     let entries = &mut log.entries;
     let mut calls: HashMap<String, usize> = HashMap::new();
 
-    for row in rows {
-        let (Some(kind), Some(status), Some(data)) = row? else {
+    while let Some(row) = rows.next()? {
+        let idx: i64 = row.get(3)?;
+        log.last_step = idx;
+        let row = (
+            row.get::<_, Option<i64>>(0)?,
+            row.get::<_, Option<i64>>(1)?,
+            row.get::<_, Option<Vec<u8>>>(2)?,
+        );
+        let (Some(kind), Some(status), Some(data)) = row else {
             continue;
         };
         let data = data.as_slice();
 
         match kind {
             USER => {
+                if data.len() <= 65536 {
+                    log.checkpoint = Some((idx, entries.len(), data.to_vec()));
+                }
                 let user = UserStep::decode(data).ok().and_then(|step| step.user);
                 let text = user.map(|user| user.shown()).unwrap_or_default();
                 entries.extend(entry(EntryKind::User, &text));
@@ -407,7 +447,7 @@ fn read_transcript(database: &Path) -> rusqlite::Result<AgyTranscript> {
         }
     }
 
-    Ok(log)
+    Ok(())
 }
 
 /// The summaries database beside the conversations folder `root`.
@@ -451,6 +491,36 @@ pub(super) fn native(database: &Path, id: &SessionId, memos: &Memos) -> Option<S
         .and_then(|meta| meta.modified())
         .map_or(seen.started_at, unix_secs);
     Some(seen)
+}
+
+/// Conversation summaries are authoritative for top-level turns. A CLI
+/// process can keep the presence lock open for hours between messages.
+pub(crate) fn live_states() -> std::collections::HashMap<SessionId, bool> {
+    let mut states = std::collections::HashMap::new();
+    let Some(path) = conversations_dir().and_then(|d| summaries_at(&d)) else {
+        return states;
+    };
+    let Ok(conn) = open_database(&path) else {
+        return states;
+    };
+    let Ok(mut query) = conn.prepare(
+        "SELECT conversation_id, status FROM conversation_summaries WHERE COALESCE(killed,0)=0",
+    ) else {
+        return states;
+    };
+    if let Ok(rows) = query.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) {
+        for (id, state) in rows.flatten() {
+            let working = match state.as_str() {
+                "CASCADE_RUN_STATUS_RUNNING" => true,
+                "CASCADE_RUN_STATUS_IDLE" => false,
+                _ => continue,
+            };
+            states.insert(SessionId::from(id), working);
+        }
+    }
+    states
 }
 
 pub(super) fn child_state(database: &Path, memos: &Memos) -> Option<Status> {

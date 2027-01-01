@@ -3,7 +3,7 @@ import { invoke } from "../../ui/tauri.ts";
 import { projectChanged } from "../../stores/project/barstate.ts";
 import { reason } from "../../ui/format.ts";
 import { single } from "../../ui/active.ts";
-import type { FoundRow } from "../../stores/project/projects-state.ts";
+import type { FoundRow, ProjectRow } from "../../stores/project/projects-state.ts";
 import { state, pages, sessionsDue, homeDataChanged } from "../../stores/center/state.ts";
 import { go, openScreen } from "../center/nav.ts";
 import { importFound, rescanAll } from "../../stores/addproject/addproject-state.ts";
@@ -19,12 +19,13 @@ export function openProjects(name?: string | null) {
 }
 
 /// Opens a project once it is in: the projects topic brings Home, and the found folders load again.
-export function landed(p: { name: string }) {
+export function landed(p: ProjectRow, after: "project" | "draft" = "project") {
   state.picked = p.name;
   sessionsDue.add(p.name);
   pages.drop("where", p.name);
   loadFound();
-  openProjects(p.name);
+  if (after === "draft") go("pane", { draft: { project: p.name, machine: p.machine_id } });
+  else openProjects(p.name);
 }
 
 /// Opens the Import a project sheet; the project is selected once it is in.
@@ -34,7 +35,7 @@ export function importSheet(repo: string | null = null, machine: string | null =
 
 /// Opens the Add a project sheet: found folders, a folder, a clone, or a new project.
 export function addProject() {
-  openScreen({ screen: "addproject" });
+  openScreen({ screen: "addproject", after: "project" });
 }
 
 /// The checkouts the machines named last, for the Projects page, then each

@@ -78,12 +78,13 @@ export function createLog(body: ChatBody): LogWindow {
     units: [], drawn: new Map(), dirty: new Set(), elements: new Map(), sizes: new Map(), width: 0, gap: 0, top: null, bottom: null, el: null, body,
     watch: frameResize(() => resized(w)), view: { turns: [], top: null, bottom: null }, listeners: new Set(), search: null, searchChanged: null,
     attach: el => {
-      if (w.el) windows.delete(w.el);
+      if (w.el) { windows.delete(w.el); w.watch.unobserve(w.el); }
       w.el = el;
       if (!el) return;
       windows.set(el, w);
       w.gap = parseFloat(getComputedStyle(el).rowGap) || 0;
       w.watch.observe(body);
+      w.watch.observe(el);
     },
     subscribe: listener => { w.listeners.add(listener); return () => { w.listeners.delete(listener); }; },
     snapshot: () => w.view,

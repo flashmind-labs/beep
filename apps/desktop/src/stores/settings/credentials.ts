@@ -30,6 +30,7 @@ export interface GitHubAccount {
   id: string;
   login: string;
   orgs: string[];
+  enabled_orgs: string[] | null;
   default: boolean;
   last4: string;
   created_at: number;
@@ -170,7 +171,7 @@ export function cliHost(key: string) {
 export function githubAccounts(state: CredState): GitHubAccount[] {
   if (Array.isArray(state.github)) return state.github;
   const row = (state.list ?? []).find(c => c.kind === "github");
-  return row ? [{ id: row.id, login: row.account ?? "", orgs: [], default: true, last4: row.last4, created_at: row.created_at, unreadable: !!row.unreadable }] : [];
+  return row ? [{ id: row.id, login: row.account ?? "", orgs: [], enabled_orgs: null, default: true, last4: row.last4, created_at: row.created_at, unreadable: !!row.unreadable }] : [];
 }
 
 /// The accounts gh on this Mac has that Beep does not.

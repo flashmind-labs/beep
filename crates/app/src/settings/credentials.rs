@@ -48,6 +48,7 @@ pub struct GitHubAccountView {
     id: String,
     login: String,
     orgs: Vec<String>,
+    enabled_orgs: Option<Vec<String>>,
     default: bool,
     last4: String,
     /// Milliseconds since the Unix epoch.
@@ -61,6 +62,7 @@ impl From<GitHubAccount> for GitHubAccountView {
             id: account.id,
             login: account.login,
             orgs: account.orgs,
+            enabled_orgs: account.enabled_orgs,
             default: account.default,
             last4: account.last4,
             created_at: epoch_ms(account.created_at),
@@ -170,6 +172,16 @@ pub async fn remove_credential(fleet: FleetState, id: String) -> Result<()> {
 pub async fn list_github_accounts(fleet: FleetState) -> Result<Vec<GitHubAccountView>> {
     let accounts = desk(&fleet).await?.github_accounts();
     Ok(accounts.into_iter().map(GitHubAccountView::from).collect())
+}
+
+pub async fn set_github_orgs(
+    fleet: FleetState,
+    id: String,
+    enabled: Option<Vec<String>>,
+) -> Result<()> {
+    desk(&fleet).await?.set_github_orgs(&id, enabled).await?;
+    fleet.forget();
+    Ok(())
 }
 
 /// Makes one GitHub account the one machines get as GH_TOKEN.

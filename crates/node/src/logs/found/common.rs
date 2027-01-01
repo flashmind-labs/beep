@@ -411,14 +411,16 @@ pub(crate) struct Summaries {
     pub(super) child_states: HashMap<SessionId, Status>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct AgyTranscript {
+    pub(super) checkpoint: Option<(i64, usize, Vec<u8>)>,
+    pub(super) last_step: i64,
     pub(crate) entries: Vec<beep_proto::node::agent::Entry>,
     pub(super) spawns: HashMap<String, AgySpawn>,
 }
 
 /// One invocation's place in the parent transcript and its recorded outcome.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct AgySpawn {
     pub(super) entry: usize,
     pub(super) child: Option<SessionId>,

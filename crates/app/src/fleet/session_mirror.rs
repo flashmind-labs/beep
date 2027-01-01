@@ -9,7 +9,7 @@ use crate::store::{
     cache_view,
     view_cache::{View, ViewCache},
 };
-use beep_mesh::machine::listing::{Host, IDLE_SHOWN, Linked, apply_presence};
+use beep_mesh::machine::listing::{Host, Linked, apply_presence};
 use beep_proto::{
     AgentStatus, MachineSession, SessionId,
     node::agent::{ExternalSession, ParentLink, Presence},
@@ -25,11 +25,11 @@ use std::{
     panic::AssertUnwindSafe,
     str::FromStr,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
-    task::{AbortHandle, JoinSet},
+    task::JoinSet,
     time::{Instant, sleep, timeout},
 };
 use tokio_util::task::AbortOnDropHandle;
@@ -504,7 +504,6 @@ impl SessionMirror {
             relisting: HashMap::new(),
             scanning: HashMap::new(),
             holding: HashSet::new(),
-            expiries: HashMap::new(),
             list_slots: Arc::new(Semaphore::new(IN_FLIGHT)),
             scan_slots: Arc::new(Semaphore::new(IN_FLIGHT)),
             tasks: JoinSet::new(),
@@ -711,8 +710,6 @@ struct Actor<O> {
     scanning: HashMap<EndpointId, bool>,
     /// The machines whose scanned reads are held, so their node pushes them.
     holding: HashSet<EndpointId>,
-    /// The scan each machine has waiting for the hour a session it shows leaves the list.
-    expiries: HashMap<EndpointId, AbortHandle>,
     list_slots: Arc<Semaphore>,
     scan_slots: Arc<Semaphore>,
     tasks: JoinSet<Message>,
@@ -875,13 +872,6 @@ impl<O: Outside> Actor<O> {
             .retain(|machine, _| members.contains(machine));
         self.scanning.retain(|machine, _| members.contains(machine));
         self.holding.retain(|machine| members.contains(machine));
-        self.expiries.retain(|machine, handle| {
-            let keep = members.contains(machine);
-            if !keep {
-                handle.abort();
-            }
-            keep
-        });
     }
 
     /// Marks the listings and scans of `machine_id` that run now, which an
@@ -932,9 +922,6 @@ impl<O: Outside> Actor<O> {
 
     /// Scans `machine` again from a push of what a scan reads.
     fn rescan(&mut self, machine: EndpointId) {
-        if let Some(handle) = self.expiries.remove(&machine) {
-            handle.abort();
-        }
         match self.scanning.get_mut(&machine) {
             // What the scan under way read may be older than the push.
             Some(edited) => *edited = true,
@@ -1035,7 +1022,6 @@ impl<O: Outside> Actor<O> {
         if self.update_scans(machine, None, Some(reported)) {
             self.outside.drawn(Drawn::Listed);
         }
-        self.expire_scans(machine);
     }
 
     fn session_started(&mut self, session: MachineSession) {
@@ -1082,37 +1068,6 @@ impl<O: Outside> Actor<O> {
             }
 
             self.hold(machine);
-        }
-
-        self.expire_scans(machine);
-    }
-
-    /// A session that waits for its user stays in the scan for `IDLE_SHOWN` after its last
-    /// entry, and the node pushes nothing when that passes: the machine is scanned again then.
-    fn expire_scans(&mut self, machine: EndpointId) {
-        if let Some(earlier) = self.expiries.remove(&machine) {
-            earlier.abort();
-        }
-
-        let now = SystemTime::now();
-        let left = watched::read_sent(&self.rows, |rows| {
-            rows.machines.get(&machine).and_then(|held| {
-                held.scans
-                    .iter()
-                    .filter(|row| row.status == AgentStatus::Waiting {})
-                    .filter_map(|row| (row.last_activity + IDLE_SHOWN).duration_since(now).ok())
-                    .min()
-            })
-        });
-
-        if let Some(left) = left {
-            let wait = left + Duration::from_secs(1);
-            let handle = self.tasks.spawn(async move {
-                sleep(wait).await;
-
-                Message::Rescan(machine)
-            });
-            self.expiries.insert(machine, handle);
         }
     }
 

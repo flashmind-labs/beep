@@ -272,7 +272,7 @@ impl Catalog {
         name: &str,
         account: Option<&AccountName>,
         args: &[&str],
-    ) -> Option<tokio::process::Command> {
+    ) -> Option<(tokio::process::Command, Option<super::profiles::Lease>)> {
         let kind = watched::read_sent(&self.kinds, |kinds| {
             kinds.iter().find(|kind| kind.name == name).cloned()
         })?;
@@ -284,7 +284,8 @@ impl Catalog {
             .args(args)
             .envs(&kind.env)
             .current_dir(env::temp_dir());
-        Some(command)
+        let lease = super::profiles::configure(&mut command, name, account, false).ok()?;
+        Some((command, lease))
     }
 
     /// What this node finds of each agent harness it knows.

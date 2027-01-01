@@ -338,6 +338,10 @@ fn setup(
     #[cfg(desktop)] recorder: std::thread::JoinHandle<anyhow::Result<PrometheusHandle>>,
 ) -> anyhow::Result<()> {
     platform::startup::stage("setup");
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    if let Err(error) = center::live::watch(app.handle()) {
+        log::warn!("Live UI unavailable: {error}");
+    }
     let backend = backend::start(app.handle())?;
     app.manage(backend.clone());
     // Kept as state so it lives as long as the app.

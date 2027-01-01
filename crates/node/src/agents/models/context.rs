@@ -1,7 +1,7 @@
 //! Context limits from the installed harness's catalog, never a model-name guess.
 
-use super::super::AgentKind;
-use beep_proto::node::agent::{Effort, ModelList};
+use super::super::{AgentKind, acp::MAX_MODELS};
+use beep_proto::node::agent::{Effort, ModelList, ModelOption, ModelPick};
 use serde::Deserialize;
 use std::{collections::HashMap, path::PathBuf};
 use tokio::io::AsyncReadExt;
@@ -16,6 +16,9 @@ struct Catalog {
 #[derive(Deserialize)]
 struct Model {
     slug: String,
+    visibility: Option<String>,
+    display_name: Option<String>,
+    description: Option<String>,
     #[serde(default)]
     supported_reasoning_levels: Vec<ReasoningLevel>,
     additional_speed_tiers: Option<Vec<String>>,
@@ -63,6 +66,26 @@ fn apply(bytes: &[u8], list: &mut ModelList) {
     let Ok(catalog) = serde_json::from_slice::<Catalog>(bytes) else {
         return;
     };
+    // A signed-out ACP adapter can reject session/new before listing any
+    // models. Codex still publishes its visible choices in this same home.
+    if list.models.is_empty() {
+        list.models = catalog
+            .models
+            .iter()
+            .filter(|m| m.visibility.as_deref() == Some("list") && !m.slug.is_empty())
+            .take(MAX_MODELS)
+            .map(|m| ModelOption {
+                id: m.slug.clone(),
+                name: m.display_name.clone().unwrap_or_else(|| m.slug.clone()),
+                description: m.description.clone(),
+                ..ModelOption::default()
+            })
+            .collect();
+        if !list.models.is_empty() {
+            list.pick = ModelPick::Listed;
+        }
+    }
+
     let models: HashMap<_, _> = catalog
         .models
         .into_iter()

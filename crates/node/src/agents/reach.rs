@@ -4,7 +4,7 @@
 
 use super::{limits::SIGHTING_WAIT, media_file::resolve, projects, sessions::Sessions};
 use crate::fs::{
-    git_read::{checkout_of_gone, listed_in},
+    git_read::{checkout_of_gone, common_dir, listed_in},
     paths::{self, real},
 };
 use crate::logs::claude_dir;
@@ -264,12 +264,35 @@ impl Reach {
             .map_err(|_| refused(asked, access))
             .context("the agents' logs took too long to read")??;
         let reach = self.reached(sighted);
-        let held =
-            spawn_blocking(move || reach.with_checkouts().holds(&real, access).then_some(real))
-                .await
-                .context("the path check stopped")?;
+        let check = spawn_blocking(move || {
+            let reach = reach.with_checkouts();
+            (reach.holds(&real, access) || linked_checkout(&reach.sessions, &real, access))
+                .then_some(real)
+        });
+        let held = timeout(WORKTREE_WAIT, check)
+            .await
+            .map_err(|_| refused(asked, access))?
+            .context("the path check stopped")?;
         held.ok_or_else(|| refused(asked, access))
     }
+}
+
+/// Files and Changes may read a discovered checkout’s linked worktrees.
+/// Require the same Git directory and registration by the session repository.
+fn linked_checkout(sessions: &[PathBuf], real: &Path, access: Access) -> bool {
+    if !matches!(access, Access::Read | Access::Diff) {
+        return false;
+    }
+    let Some(common) = common_dir(real).and_then(|dir| paths::canonicalize(dir).ok()) else {
+        return false;
+    };
+    sessions.iter().any(|session| {
+        common_dir(session)
+            .and_then(|dir| paths::canonicalize(dir).ok())
+            .as_ref()
+            == Some(&common)
+            && listed_in(std::slice::from_ref(session), real)
+    })
 }
 
 /// The folders sessions started outside Beep worked in, with those of

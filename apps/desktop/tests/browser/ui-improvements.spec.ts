@@ -5,6 +5,19 @@ const machineId = "build-box";
 const machine = { id: machineId, name: machineId, online: true, can_host: true, seen_at: 1_000, version: "0.9.0", env: null, apps: [], gpus: [], capabilities: [], agents: 2, stats: null };
 const project = { name: "example/widget", url: "https://example.test/example/widget", machine_id: machineId, machine_name: machineId, folder: "/srv/example/widget", cloned: true };
 
+test("an idle native chat without a preview opens from one compact Board row", async ({ page }) => {
+  const idle = exampleSession({ kind: "agent", machine_id: machineId, machine_name: machineId,
+    id: "native-idle", agent: "claude", title: "Review experiment", cwd: project.folder, status: "waiting",
+    external: true, last_activity: 2_000, started_at: 1_000, reply_html: null, changes: null });
+  await openDesktop(page, false, { center_home: { machines: [machine], projects: [project], running: [idle], needs_you: [] } });
+  await page.getByRole("radio", { name: "Review" }).click();
+  const board = page.locator("#sec-running");
+  await expect(board.locator(".bd-deck, .bd-tools")).toHaveCount(0);
+  await expect(board.getByText("Review experiment", { exact: true })).toHaveCount(1);
+  await board.getByRole("button", { name: /Review experiment/ }).click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_view").map(c => c.args.session))).toContain("native-idle");
+});
+
 test("Home Review deck shows diff counts, sends quick replies, and closes sessions", async ({ page }) => {
   const idle = {
     kind: "agent", machine_id: machineId, machine_name: machineId, id: "idle-one", agent: "codex",

@@ -433,7 +433,7 @@ pub(crate) fn settle(presence: Presence, pid: Option<u32>, held: Holding) -> Pre
 
     match held {
         // Quiet for a while, it may still be loaded in an app server.
-        Holding::Open(_) if presence.is_live() => presence,
+        Holding::Open(_) if matches!(presence, Presence::Working | Presence::Waiting) => presence,
         Holding::Open(_) => Presence::Running,
         Holding::Closed if presence.is_live() => Presence::Stopped,
         _ => presence,

@@ -9,6 +9,7 @@ import { FindField, Segmented } from "../../ui/aria-kit.tsx";
 import { Icon } from "../../ui/icons.tsx";
 import { homeForDisplay, type HomeView } from "../../stores/center/home-state.ts";
 import { GIT_SORTS, dayLabel, inPeriod, matchesQuery, parseGitSort, projectsWithOpen, startsFolded, waitsOnYou, type GitItemRow, type GitItemsView, type GitPeriod, type GitSort } from "../../stores/center/openitems-state.ts";
+import { ProjectLibrary } from "../project/library.tsx";
 import { type CenterView, OFFLINE_NOTE_MS, homeDataChanged, state, stuck, syncChanged } from "../../stores/center/state.ts";
 import { useThisMac, showMachineMenu, readSyncDetails } from "../machines/table.ts";
 import { continueButton, itemMenu, quickImport, refreshGit, reviewButton, rowImports } from "../../parts/center/openitems.ts";
@@ -127,7 +128,7 @@ function changeGrouping(next: Grouping) {
   draw();
 }
 
-function openHomeTab(tab: HomeTab) {
+export function openHomeTab(tab: HomeTab) {
   homeTab = tab;
   homeTabChanged();
   draw();
@@ -147,13 +148,14 @@ function page(home: HomeView) {
   const issues = git?.items.filter(item => item.kind === "issue") ?? [];
   const tabs: { key: HomeTab; label: string; count: number | null; on: boolean }[] = [
     { key: "overview", label: "Board", count: null, on: true },
+    { key: "projects", label: "Projects", count: null, on: true },
     { key: "prs", label: "PRs", count: prs.length, on: gitOn },
     { key: "issues", label: "Issues", count: issues.length, on: gitOn },
     { key: "machines", label: "Machines", count: null, on: !!machines },
   ];
   const shownTabs = tabs.filter(t => t.on);
-  if (homeTab === "machines" && machines) readSyncDetails();
   const tab = shownTabs.find(t => t.key === homeTab) || shownTabs[0];
+  if (homeTab === "machines" && machines) readSyncDetails();
   const offline = machines?.filter(m => m.can_host !== false && !m.online && !m.connecting && Date.now() - m.seen_at < OFFLINE_NOTE_MS).map(m => m.name) ?? [];
 
   const low = lowDisks(machines ?? [], lowDiskIds);
@@ -164,9 +166,10 @@ function page(home: HomeView) {
     useMac: () => { void useThisMac(); }, error: state.error, unavailable: !machines && !running, offline, lowDisk: low, link: unlinkedServer(machines) ? () => openJoinTicket() : null,
     // The board's switch shows while a session is open: without one there is nothing to review.
     tools: tab.key === "overview" && running?.length ? <Segmented label="Lay out sessions" options={GROUPINGS} value={grouping} onChange={changeGrouping}/> : null,
-    content: tab.key === "overview" ? <HomeOverview home={home} review={!!running?.length && grouping === "review"} />
-      : tab.key === "prs" ? <HomeGit kind="pull_request" items={prs} hosts={git?.hosts ?? []} />
+    content: tab.key === "prs" ? <HomeGit kind="pull_request" items={prs} hosts={git?.hosts ?? []} />
       : tab.key === "issues" ? <HomeGit kind="issue" items={issues} hosts={git?.hosts ?? []} />
+      : tab.key === "overview" ? <HomeOverview home={home} review={!!running?.length && grouping === "review"} />
+      : tab.key === "projects" ? <ProjectLibrary machines={machines ?? []} />
       : machines ? <HomeMachines machines={machines} /> : null,
     tabs: shownTabs, selected: tab.key, open: openHomeTab };
 }

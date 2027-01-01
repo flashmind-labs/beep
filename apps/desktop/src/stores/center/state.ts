@@ -1,3 +1,4 @@
+import { getItem, onStorageChange, removeItem, setItem } from "../../ui/storage.ts";
 import type { ReactNode } from "react";
 // The command center window's shared state: what Home and the projects
 // last read, and the page cache kept between launches.
@@ -22,6 +23,7 @@ interface ViewArgs {
   projects: ProjectsArg | null;
   providers: ProvidersArg | null;
   instructions: InstructionsArg | null;
+  communication: null;
   terminals: null;
   timeline: TimelineArg | null;
   plugin: PluginViewArg | null;
@@ -95,6 +97,22 @@ export const state = {
 };
 /// Home's data changed: the read, the machines and their names, the sessions and the open items.
 export const homeDataChanged = signal();
+
+const dismissedPrefix = "beep.home.dismissedIssue.";
+
+export function issueDismissed(url: string) {
+  return getItem(dismissedPrefix + url) === "1";
+}
+
+export function setIssueDismissed(url: string, dismissed: boolean) {
+  if (dismissed) setItem(dismissedPrefix + url, "1");
+  else removeItem(dismissedPrefix + url);
+  homeDataChanged.notify();
+}
+
+onStorageChange(key => {
+  if (key === null || key.startsWith(dismissedPrefix)) homeDataChanged.notify();
+});
 /// The projects, pins, groups, conflicts or machines the sidebar lists changed.
 export const listsChanged = signal();
 /// A project or the list of them was read again, for the page that shows it.

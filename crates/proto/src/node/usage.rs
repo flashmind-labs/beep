@@ -185,6 +185,9 @@ pub struct PlanUsage {
     /// node from before named accounts reports only the default one.
     #[serde(default)]
     pub account: Option<AccountName>,
+    /// Signed-in identity reported by the CLI that measured usage.
+    #[serde(default)]
+    pub email: Option<String>,
 }
 
 /// One rate limit window of a plan.

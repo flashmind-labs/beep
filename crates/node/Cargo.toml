@@ -12,6 +12,7 @@ default = ["cli"]
 # transfers, the machine's services. The phone app leaves it out and keeps the
 # link types it shares with the mesh.
 host = [
+    "dep:security-framework",
     "dep:strum",
     "dep:tokio-stream",
     "dep:url",
@@ -69,6 +70,7 @@ host = [
     "dep:shlex",
     "dep:socket2",
     "dep:tokio-util",
+    "dep:tokio-tungstenite",
     "dep:tracing",
     "dep:tempfile",
     "dep:toml",
@@ -195,6 +197,7 @@ flashmind-tools = { workspace = true, features = ["http"], optional = true }
 flashmind-types = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
+tokio-tungstenite = { workspace = true, optional = true }
 # A session's own Docker socket, between its agent and the daemon.
 bytes = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
@@ -205,6 +208,7 @@ rustix = { workspace = true, features = ["event", "fs", "pipe", "process"], opti
 
 # idb_companion listens on a Unix socket.
 [target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { workspace = true, optional = true }
 tower = { workspace = true, features = ["util"], optional = true }
 
 [target.'cfg(windows)'.dependencies]

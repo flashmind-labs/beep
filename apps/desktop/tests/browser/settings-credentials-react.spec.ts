@@ -68,3 +68,20 @@ test("an API key is saved for the picked provider", async ({ page }) => {
   await settings.getByRole("button", { name: "Save", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "save_credential" && JSON.stringify(call.args.credential) === JSON.stringify({ kind: "api_key", provider: "elevenlabs", secret: "el-example" })))).toBe(true);
 });
+
+test("choose the organizations for one GitHub account", async ({ page }) => {
+  await openDesktop(page, false, { ...responses,
+    list_github_accounts: [{ id: "github-one", login: "sam", orgs: ["Studio", "Labs", "Tools", "Design"],
+      enabled_orgs: ["Labs"], default: true, last4: "1234", created_at: 0, unreadable: false }],
+  });
+  await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Credentials", exact: true }).click();
+  await settings.getByRole("button", { name: "Manage organizations" }).click();
+  await expect(settings.getByLabel("Labs", { exact: true })).toBeChecked();
+  await settings.getByLabel("Labs", { exact: true }).uncheck();
+  await settings.getByLabel("Design", { exact: true }).check();
+  await settings.getByRole("button", { name: "Save selection" }).click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls()
+    .find(call => call.command === "set_github_orgs")?.args)).toEqual({ id: "github-one", enabled: ["Design"] });
+});

@@ -25,6 +25,33 @@ const GENERATIONS: &str = "SELECT data FROM gen_metadata ORDER BY idx LIMIT ?1 O
 const GENERATION_COUNT: &str = "SELECT COUNT(*) FROM gen_metadata";
 const STEP: &str = "SELECT metadata FROM steps WHERE idx = ?1";
 
+pub(crate) fn last_input(database: &Path) -> Option<(String, u64)> {
+    let conn = open_database(database).ok()?;
+    let mut stmt = conn
+        .prepare("SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 16")
+        .ok()?;
+    let mut rows = stmt.query([]).ok()?;
+    while let Some(row) = rows.next().ok()? {
+        let data: Vec<u8> = row.get(0).ok()?;
+        let Some(request) = Generation::decode(data.as_slice())
+            .ok()
+            .and_then(|g| g.request)
+        else {
+            continue;
+        };
+        if let Some(u) = request.usage {
+            let input = u
+                .input
+                .saturating_add(u.cache_read)
+                .saturating_add(u.cache_write);
+            if input > 0 {
+                return Some((request.model, input));
+            }
+        }
+    }
+    None
+}
+
 /// How many model requests the conversation in `database` holds.
 pub(crate) fn requests(database: &Path) -> rusqlite::Result<u64> {
     let count: i64 = open_database(database)?.query_row(GENERATION_COUNT, [], |row| row.get(0))?;

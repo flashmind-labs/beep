@@ -54,6 +54,7 @@ pub struct PlanRow {
     agent: AgentSlug,
     /// The agent's named account; `None` for the default one.
     account: Option<AccountName>,
+    email: Option<String>,
     plan: Option<String>,
     machine_name: String,
     as_of: u64,
@@ -121,6 +122,7 @@ impl From<PlanLimits> for PlanRow {
             credits: p.credits.into_iter().map(Into::into).collect(),
             agent: p.agent,
             account: p.account,
+            email: p.email,
             plan: p.plan,
             machine_name: p.machine_name,
             as_of: epoch_ms(p.as_of),
@@ -237,8 +239,25 @@ pub async fn usage_get(
 ) -> Result<Option<UsageRow>> {
     let r: SpendReport = fleet.spend(refresh).await?;
     let now = Local::now();
+    let limits = r.limits.into_iter();
+    // A signed-out local profile can still have a cached reading on disk.
+    #[cfg(target_os = "macos")]
+    let limits = limits.filter(|plan| {
+        let Some(account) = &plan.account else {
+            return true;
+        };
+
+        let Ok(home) = beep_node::agents::profiles::home(plan.agent.as_ref(), account) else {
+            return true;
+        };
+        if plan.agent == AgentSlug::AGY {
+            home.join(".enabled").is_file()
+        } else {
+            !home.join(".signed-out").is_file()
+        }
+    });
     Ok(Some(UsageRow {
-        limits: r.limits.into_iter().map(Into::into).collect(),
+        limits: limits.map(Into::into).collect(),
         today: r.today.into(),
         week: r.week.into(),
         month: r.month.into(),

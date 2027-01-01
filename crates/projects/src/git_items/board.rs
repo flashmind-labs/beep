@@ -14,6 +14,7 @@ pub struct Login<'a> {
     pub secret: &'a SecretString,
     /// Who the token signs in as, when it is known.
     pub account: Option<&'a str>,
+    pub github: Option<&'a crate::credentials::GitHubLogin>,
 }
 
 /// The items and, beside them, when each was opened. The times are not on the wire: `GitItem` is
@@ -33,10 +34,13 @@ pub async fn ask(hosts: &dyn Hosts, client: &Client, login: &Login<'_>) -> Optio
         Service::ApiKey { provider: _ } | Service::Agent { agent: _ } => return None,
     };
     let caller = hosts.caller(client, &host, login.secret);
-    let result = match login.service {
+    let mut result = match login.service {
         Service::Forgejo { url } => forgejo::items(&caller, url.as_ref()).await,
         _ => github::items(&caller).await,
     };
+    if let (Some(github), Ok(items)) = (login.github, &mut result) {
+        items.retain(|found| github.allows_repo(&found.item.repo));
+    }
     Some(Answer {
         host: GitHost {
             host: host.clone(),

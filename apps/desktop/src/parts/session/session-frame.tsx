@@ -1,6 +1,14 @@
 import { readWindowPreference, writeWindowPreference } from "../../ui/window-layout.ts";
-import { appendQuote, ComposeField } from "./compose.tsx";
+import { copy } from "../../ui/clipboard.ts";
+import { invoke } from "../../ui/tauri.ts";
+import { reason } from "../../ui/format.ts";
+import { appendQuote, ComposeField, draftText } from "./compose.tsx";
 import { DictateButton } from "./dictation.tsx";
+import { StartFiles } from "../../stores/agents/start-files.ts";
+import { ensureModels } from "../../stores/agents/model-store.ts";
+import type { ModelInfo } from "../../stores/agents/agentmodels.ts";
+import { effortsOf } from "../../stores/agents/agentpick.ts";
+import { identity } from "../../ui/parts.tsx";
 import { FilePicker } from "./file-picker.tsx";
 import { cloneElement, isValidElement, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useStore, type StoreApi } from "zustand";
@@ -11,13 +19,14 @@ import { createPortal } from "react-dom";
 import { agentMessage, draw, type FieldPlace, frameOwner, sessionBody, sessionEditors } from "../../stores/agents/session-frame-state.ts";
 import { selectedText } from "../../stores/agents/copy-markdown.ts";
 
+import { Dropdown } from "../../ui/dropdown.tsx";
 import { HarnessIcon, Icon } from "../../ui/icons.tsx";
 import { RunningPages } from "./running-view.tsx";
 import { RoutinesLine } from "./routines-view.tsx";
 import { paneModel } from "./media-layout.ts";
 import { WorktreeMenu } from "./worktree-view.tsx";
 import { MoveBar, MoveBox, MoveHere } from "./move-view.tsx";
-import { FieldAttachments, FieldControl, FieldMenu, FieldQueue, modelPickHost, StopButton, useFieldDrop, WorkLine } from "./composer-ui.tsx";
+import { LocalFile, RemoveChip, FieldAttachments, FieldControl, FieldMenu, FieldQueue, modelPickHost, StopButton, useFieldDrop, WorkLine } from "./composer-ui.tsx";
 import { cancelContinue, continuing } from "./continue-here.ts";
 import { ComposerPresence, PluginSlot, SessionHeaderSlot } from "../plugins/slot-view.tsx";
 import { Button, LineCounts, Spinner, useMobileLayout } from "../../ui/kit.tsx";
@@ -128,7 +137,40 @@ function keepPhoneField(event: MouseEvent) {
 /// The Continue here button of a read-only session Beep can take over: its key and what a click does.
 interface ContinueHereProps { target: string; start(): void }
 
+export type NativePane =
+  | { kind: "tmux"; socket: string; pane: number; pid: number }
+  | { kind: "herdr"; terminal: number; pid: number };
+
+export function nativeTarget(value: unknown): boolean | "busy" | NativePane {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "object" && value !== null) {
+    if ("busy" in value && value.busy === true) return "busy";
+    if ("pid" in value && typeof value.pid === "number" && Number.isSafeInteger(value.pid) && value.pid > 0) {
+      if ("terminal" in value && typeof value.terminal === "number" && Number.isSafeInteger(value.terminal) && value.terminal > 0)
+        return { kind: "herdr", terminal: value.terminal, pid: value.pid };
+      if ("socket" in value && typeof value.socket === "string" && /^[a-zA-Z0-9_.-]+$/.test(value.socket)
+        && "pane" in value && typeof value.pane === "number" && Number.isSafeInteger(value.pane) && value.pane >= 0)
+        return { kind: "tmux", socket: value.socket, pane: value.pane, pid: value.pid };
+    }
+  }
+  throw new Error("Could not check this session.");
+}
+
+function sameTarget(a: NativePane | null, b: ReturnType<typeof nativeTarget>) {
+  if (!a) return b === true;
+  if (typeof b !== "object" || b.pid !== a.pid) return false;
+  return a.kind === "herdr" ? b.kind === "herdr" && b.terminal === a.terminal
+    : b.kind === "tmux" && b.socket === a.socket && b.pane === a.pane;
+}
+
+export type NativeShortcut = "/model" | "/context" | "/effort" | "/status" | `/model ${string}` | `/effort ${string}` | { files: string };
+
 interface SessionFieldProps {
+  cwd: string;
+  revision: number;
+  nativeAgent: "claude" | "agy" | "codex" | null;
+  nativeSent(): void;
+  attachNative(pane: NativePane | null, shortcut: NativeShortcut | null): Promise<void>;
   mode: "native" | "readonly" | "starting" | "writable"; name: string; banner: string; moveKey: string;
   /// The session this field belongs to, for plugins.
   machine: string; session: string;
@@ -196,7 +238,276 @@ function FieldGrip({ preference }: { preference: string }) {
   return <span ref={grip} className="agfield-grip" role="separator" aria-orientation="horizontal" aria-label="Resize the message field" title="Drag to resize, double-click to reset" onPointerDown={drag} onDoubleClick={() => keep(0)} />;
 }
 
-export function SessionField({ mode, name, banner, moveKey, machine, session, continueHere, attach, draft, removeLast, send, stop, openParent, retry, cancel }: SessionFieldProps) {
+export function SessionField(props: SessionFieldProps) {
+  return props.nativeAgent ? <NativeField key={props.moveKey} {...props} /> : <StandardField {...props} />;
+}
+
+interface LiveModel {
+  id: string;
+  label: string;
+  efforts: string[];
+  default_effort: string | null;
+  fast: boolean;
+}
+interface LiveChoice { model: string | null; effort: string | null; fast: boolean | null }
+interface LiveControls extends LiveChoice { models: LiveModel[]; used: number | null; size: number | null }
+
+function liveControls(value: unknown): value is LiveControls {
+  const optional = (v: unknown) => v === null || typeof v === "string";
+  const count = (v: unknown) => v === null || (typeof v === "number" && Number.isSafeInteger(v) && v >= 0);
+  return !!value && typeof value === "object"
+    && "model" in value && optional(value.model) && "effort" in value && optional(value.effort)
+    && "fast" in value && (value.fast === null || typeof value.fast === "boolean")
+    && "used" in value && count(value.used) && "size" in value && count(value.size)
+    && "models" in value && Array.isArray(value.models) && value.models.every((m: unknown) =>
+      !!m && typeof m === "object" && "id" in m && typeof m.id === "string" && !!m.id
+      && "label" in m && typeof m.label === "string" && "fast" in m && typeof m.fast === "boolean"
+      && "default_effort" in m && optional(m.default_effort)
+      && "efforts" in m && Array.isArray(m.efforts) && m.efforts.every((e: unknown) => typeof e === "string"));
+}
+
+const compactTokens = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+const original: LiveChoice = { model: null, effort: null, fast: null };
+
+function LiveContext({ data, codex }: { data: LiveControls; codex: boolean }) {
+  const { used, size } = data;
+  if (used === null) return null;
+  const label = size ? `Context used · ${used.toLocaleString()} of ${size.toLocaleString()} tokens`
+    : `${codex ? "Last context" : "Last input"} · ${used.toLocaleString()} tokens`;
+  return <span className="aguse" title={label} aria-label={label}>
+    {size ? <><span>Context</span><ContextMeter context={{ percent: Math.round(used * 100 / size), size: compactTokens.format(size) }} /></>
+      : <span><b>{compactTokens.format(used)}</b><em>{codex ? "context" : "last input"}</em></span>}
+  </span>;
+}
+
+function NativeField(props: SessionFieldProps) {
+  const { machine, session, draft, nativeAgent: agent } = props;
+  const input = useRef<HTMLTextAreaElement>(null);
+  // An external session can come back online while its history is still on screen.
+  const [checked, setChecked] = useState<{ mode: SessionFieldProps["mode"]; live: ReturnType<typeof nativeTarget> } | null>(null);
+  const live = checked?.mode === props.mode ? checked.live : null;
+  const [error, setError] = useState("");
+  const [sending, setSending] = useState(false);
+  const [, redraw] = useState(0);
+  const [uploads] = useState(() => new StartFiles(() => redraw(i => i + 1), setError));
+  const [catalog, setCatalog] = useState<ModelInfo[]>([]);
+  const [staged, setStaged] = useState<NativeShortcut | "files" | null>(null);
+  const [opened, setOpened] = useState(false);
+  const [empty, setEmpty] = useState(true);
+  useLayoutEffect(() => {
+    setEmpty(!input.current?.value.trim());
+  }, [draft, live]);
+  useEffect(() => () => uploads.discardAll(), [uploads]);
+  useEffect(() => {
+    if (!agent || agent === "codex" || !live || live === "busy") return;
+    let active = true;
+    void ensureModels(machine, agent).then(list => {
+      if (active) setCatalog(list?.models.filter(m => /^[a-zA-Z0-9._:/-]+$/.test(m.id)) ?? []);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [machine, agent, live]);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void invoke<unknown>("native_thread", { machineId: machine, agent, session, prompt: null }).then(value => {
+      if (active) setChecked({ mode: props.mode, live: nativeTarget(value) });
+    }).catch(e => { if (active) setError(reason(e)); });
+    return () => { active = false; };
+  }, [machine, agent, session, props.mode, attempt]);
+
+  const [controls, setControls] = useState<LiveControls | null>(null);
+  const [choice, setChoice] = useState(original);
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void invoke<unknown>("native_controls", { machineId: machine, agent, session }).then(value => {
+      if (active) setControls(liveControls(value) ? value : null);
+    }).catch(() => { if (active) setControls(null); });
+    return () => { active = false; };
+  }, [machine, agent, session, props.revision, props.mode, attempt, refresh]);
+
+  const model = choice.model ?? controls?.model ?? null;
+  const selected = controls?.models.find(m => m.id === model);
+  const effort = choice.effort ?? controls?.effort ?? null;
+  const fast = choice.fast ?? controls?.fast ?? null;
+  const editable = live === true && agent === "codex";
+  const toolbar = controls && (controls.model || controls.models.length || controls.used !== null)
+    ? <div className="live-tools" role="group" aria-label="Session controls">
+      {editable && controls.models.length > 0 ? <>
+        <Dropdown label="Model" value={model} options={controls.models} placeholder={model ?? "Model"} disabled={sending}
+          onChange={id => {
+            const next = controls.models.find(m => m.id === id);
+            if (next) setChoice({ model: id, effort: next.default_effort, fast: next.fast ? choice.fast : null });
+          }} />
+        {selected && selected.efforts.length > 0 && <Dropdown label="Reasoning" value={effort} disabled={sending}
+          options={selected.efforts.map(id => ({ id, label: id === "xhigh" ? "Extra high" : id.charAt(0).toUpperCase() + id.slice(1) }))}
+          onChange={id => setChoice({ ...choice, effort: id })} />}
+        {selected?.fast && <Dropdown label="Speed" value={fast === null ? null : fast ? "fast" : "normal"} disabled={sending}
+          options={[{ id: "normal", label: "Standard" }, { id: "fast", label: "Fast", tag: "Higher usage" }]}
+          onChange={id => setChoice({ ...choice, fast: id === "fast" })} />}
+        {choice !== original && <Button look="quiet" disabled={sending} onClick={() => setChoice(original)}>Reset</Button>}
+      </> : <span className="live-model" title="Last reported model">{controls.model}</span>}
+      <LiveContext data={controls} codex={agent === "codex"} />
+    </div> : null;
+
+  const add = (files: File[]) => {
+    if (sending) return;
+    setError("");
+    uploads.add(files);
+  };
+  const pending = uploads.pending;
+  const attachments = pending.length > 0 && <div className="ag-att live-files">
+    {pending.map((entry, index) => <span className="att" key={identity(entry)} title={entry.error ?? entry.file.name}>
+      <LocalFile entry={entry} />
+      {!sending && <RemoveChip name={entry.file.name} data="data-live-file" index={index} remove={() => uploads.remove(index)} />}
+    </span>)}
+  </div>;
+  const drop = {
+    onDragOver(event: React.DragEvent) {
+      if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.stopPropagation(); }
+    },
+    onDrop(event: React.DragEvent) {
+      if (event.dataTransfer.files.length) { event.preventDefault(); event.stopPropagation(); add([...event.dataTransfer.files]); }
+    },
+    onPaste(event: React.ClipboardEvent) {
+      if (event.clipboardData.files.length) { event.preventDefault(); event.stopPropagation(); add([...event.clipboardData.files]); }
+    },
+  };
+  const terminal = typeof live === "object" && live?.kind === "herdr" ? live : null;
+  const direct = editable || terminal !== null;
+  const label = agent === "claude" ? "Claude" : agent === "agy" ? "Antigravity" : "Codex";
+  const composer =
+    <div id="agfield" className="dinput small live-composer" {...drop}>
+      {direct && <FilePicker attach={add} send={files => { add(files); void submit(); }} disabled={sending} />}
+      <HarnessIcon agent={agent ?? ""} className="live-agent" title={direct ? `Live ${label} thread · Uses the original account` : label} />
+      <ComposeField ref={input} images={add} removeLast={() => { if (!sending && pending.length) uploads.remove(pending.length - 1); }} id={`live-${agent}-message`} draft={draft} rows={1} grow={156} readOnly={sending}
+        aria-label={`Message live ${label} thread`} placeholder={direct ? `Message ${label}` : `Draft a message for ${label}`}
+        onInput={event => setEmpty(!event.currentTarget.value.trim())} onKeyDown={event => {
+        if (!direct || event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) void submit();
+      }} />
+      {!direct && <Button look="quiet" disabled={empty} onClick={event => void copy(draftText(input.current?.value ?? ""), event.currentTarget)}>Copy draft</Button>}
+      {direct && <Button className="live-send" look="primary" aria-label={`Send to live ${label} thread`} title="Send (Enter)"
+        disabled={sending || (empty && !pending.length)} onClick={() => void submit()}>
+        {sending ? <Spinner /> : <Icon name="send" />}
+      </Button>}
+    </div>;
+  if (live === false || live === "busy") {
+    if (live === false && props.mode !== "readonly") return <StandardField {...props} />;
+    const tip = agent === "claude" ? "Use /bg in Claude Code, then retry."
+      : "Retry when the original client is available or the session has ended.";
+    return <>{composer}{toolbar}<div className="dmuted dbanner dtakeover">
+      <span>Following this chat. {tip}</span>
+      <Button onClick={() => { setChecked(null); setError(""); setAttempt(n => n + 1); }}>Retry</Button>
+    </div></>;
+  }
+  if (live === null) return <div className="dmuted dbanner dtakeover">{error
+    ? <><span>{error}</span><Button onClick={() => { setError(""); setAttempt(n => n + 1); }}>Retry</Button></>
+    : <><Spinner />Checking {props.name}…</>}</div>;
+
+  if (agent !== "codex" || typeof live === "object") {
+    const pane = typeof live === "object" ? live : null;
+    const attach = async (shortcut: NativeShortcut | "files" | null = null) => {
+      if (sending) return;
+      setSending(true);
+      setError("");
+      try {
+        const current = await invoke<unknown>("native_thread", { machineId: machine, agent, session, prompt: null });
+        if (!sameTarget(pane, nativeTarget(current))) {
+          setChecked(null);
+          setAttempt(n => n + 1);
+          return;
+        }
+        if (!opened && shortcut) {
+          await props.attachNative(pane, null);
+          setStaged(shortcut);
+          setOpened(true);
+          return;
+        }
+        let action: NativeShortcut | null = null;
+        if (shortcut === "files") {
+          await uploads.prompt("", machine, props.cwd);
+          action = { files: pending.map(entry => {
+            if (!entry.path || /["\x00-\x1f\x7f]/.test(entry.path)) throw new Error("Rename this file before inserting it.");
+            return /\s/.test(entry.path) ? `@"${entry.path}"` : `@${entry.path}`;
+          }).join(" ") };
+        } else action = shortcut;
+        await props.attachNative(pane, action);
+        setStaged(null);
+        if (shortcut === "files") uploads.forget();
+        setOpened(true);
+      }
+      catch (e) { setError(reason(e)); }
+      finally { setSending(false); }
+    };
+    const current = catalog.find(m => m.id === controls?.model);
+    const levels = effortsOf(agent).filter(e => !current?.efforts?.length || current.efforts.includes(e.value));
+    const picker = <FilePicker attach={add} send={add} disabled={sending} />;
+    return <>
+      {attachments}
+      {composer}
+      <div className="live-tools" role="group" aria-label="Session controls" {...drop}>
+        {error && <div className="derr" role="alert">{error}</div>}
+        {!direct && picker}
+        {catalog.length ? <Dropdown label="Model" value={current?.id ?? null} placeholder={controls?.model || "Model"}
+            options={catalog.map(m => ({ id: m.id, label: m.name || m.id }))} disabled={sending}
+            onChange={id => void attach(`/model ${id}`)} />
+            : <Button look="quiet" disabled={sending} onClick={() => void attach("/model")}>{controls?.model || "Model"}</Button>}
+        {agent !== "codex" && <Dropdown label="Effort" value={null} disabled={sending}
+            options={levels.map(e => ({ id: e.value, label: e.label }))} onChange={id => void attach(`/effort ${id}`)} />}
+        <Button look="quiet" disabled={sending} onClick={() => void attach(agent === "codex" ? "/status" : "/context")}>Context</Button>
+        {!direct && pending.length > 0 && <Button disabled={sending} onClick={() => void attach("files")}>Insert files</Button>}
+        {controls && <LiveContext data={controls} codex={agent === "codex"} />}
+        <Button disabled={sending} onClick={() => void attach()}>{sending && <Spinner />}Open {props.name}</Button>
+        {staged && staged !== "files" && typeof staged === "string" &&
+          <Button disabled={sending} onClick={() => void attach(staged)}>Insert {staged}</Button>}
+        {(!direct || staged) && <small className="dmuted">{staged ? "Confirm the command in the shared terminal." : "Copy your draft into the original terminal to send."}</small>}
+      </div>
+    </>;
+  }
+
+  async function submit() {
+    const field = input.current;
+    if (!field || sending || !direct) return;
+    const text = draftText(field.value);
+    if (!text.trim() && !pending.length) return;
+    setSending(true);
+    setError("");
+    try {
+      if (choice !== original && (!selected || (choice.effort && !selected.efforts.includes(choice.effort)) || (choice.fast && !selected.fast))) {
+        setChoice(original);
+        throw new Error("The model settings changed. Review your selection before sending.");
+      }
+      const prompt = await uploads.prompt(text, machine, props.cwd);
+      if (input.current !== field) return;
+      const sent = await invoke<unknown>("native_thread", { machineId: machine, agent, session, prompt, ...(terminal ? { terminal: [terminal.terminal, terminal.pid] } : {}), ...(choice === original ? {} : { choice }) });
+      if (sent !== true) throw new Error("This thread is no longer live. Reopen the conversation to resume it.");
+      uploads.forget();
+      if (input.current === field) {
+        setChoice(original);
+        setRefresh(n => n + 1);
+        props.nativeSent();
+        field.value = "";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        setEmpty(true);
+      }
+    } catch (e) {
+      setError(reason(e));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return <>{error && <div role="alert" className="derr">{error}</div>}
+    {attachments}
+    {composer}
+    {toolbar}
+  </>;
+}
+
+function StandardField({ mode, name, banner, moveKey, machine, session, continueHere, attach, draft, removeLast, send, stop, openParent, retry, cancel }: SessionFieldProps) {
   const fieldPreference = `${FIELD_HEIGHT}:${draft}`;
   const input = agentMessage, dropping = useFieldDrop(), box = useRef<HTMLDivElement>(null);
   // Files still being read join the message they are sent with.

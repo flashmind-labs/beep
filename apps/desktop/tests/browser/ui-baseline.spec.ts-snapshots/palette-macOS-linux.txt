@@ -32,6 +32,10 @@ body.cbody
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "Timeline"
+          button.cc-si [aria-label="Communication" title="Communication" type="button"]
+            span.sidebar-icon style(display)
+              svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Communication"
         div.cc-grp.projects
           h3
             button.cc-gt [type="button"] "Projects"
@@ -117,6 +121,7 @@ body.cbody
           div.cc-tabbar
             div.cc-tabs [role="tablist"]
               button [aria-selected="true" role="tab" type="button"] "Board"
+              button [aria-selected="false" role="tab" type="button"] "Projects"
               button [aria-selected="false" role="tab" type="button"] "PRs"
               button [aria-selected="false" role="tab" type="button"] "Issues"
               button [aria-selected="false" role="tab" type="button"] "Machines"

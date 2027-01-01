@@ -67,7 +67,12 @@ fn remember(repo: Repo, tokens: u64, writable: bool) {
 /// The API address of `repo` on the host `login` is for.
 fn repo_url(login: &Login<'_>, repo: &Repo) -> Option<String> {
     match login.service {
-        Service::GitHub if repo.host == github::HOST => {
+        Service::GitHub
+            if repo.host == github::HOST
+                && login
+                    .github
+                    .is_none_or(|github| github.allows_repo(&repo.name)) =>
+        {
             Some(format!("https://api.github.com/repos/{}", repo.name))
         }
         Service::Forgejo { url } if url.host() == repo.host => Some(format!(

@@ -37,13 +37,13 @@ interface AgyMachine {
 }
 
 /// The coding agents that keep accounts.
-export type AccountAgent = "claude" | "codex";
+export type AccountAgent = "claude" | "codex" | "agy";
 
 /// A named account of a coding agent, such as Claude Code's Work (NamedView).
 export interface NamedAccount {
   agent: AccountAgent;
   name: string;
-  token: AgentToken;
+  token: AgentToken | null;
 }
 
 /// What `agent_accounts` answers (AccountsView).
@@ -52,6 +52,7 @@ export interface AgentAccounts {
   codex_key: AgentToken | null;
   machines: AgentMachine[];
   named: NamedAccount[];
+  native_profiles?: boolean;
   /// Each machine's own Claude Code sign-in by machine id, as it last
   /// reported it. Added here from `list_machines`.
   claude_logins?: Map<string, CliLogin>;

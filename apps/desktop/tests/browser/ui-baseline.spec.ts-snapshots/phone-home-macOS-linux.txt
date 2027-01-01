@@ -120,6 +120,7 @@ body.cbody.mb-home.mobile
           div.cc-tabbar
             div.cc-tabs [role="tablist"]
               button [aria-selected="true" role="tab" type="button"] "Board"
+              button [aria-selected="false" role="tab" type="button"] "Projects"
               button [aria-selected="false" role="tab" type="button"] "PRs"
               button [aria-selected="false" role="tab" type="button"] "Issues"
               button [aria-selected="false" role="tab" type="button"] "Machines"

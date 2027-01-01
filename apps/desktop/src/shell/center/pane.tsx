@@ -87,7 +87,7 @@ async function takePending(fallback: "home" | null) {
 /// Shows `target`, read with `readPending`; `fallback` when nothing was waiting.
 export function showPending(target: CenterTarget | null, fallback: "home" | null) {
   if (target == null) return fallback && go(fallback);
-  if (target === "home" || target === "instructions" || target === "providers" || target === "terminals" || target === "timeline") return go(target);
+  if (target === "home" || target === "instructions" || target === "providers" || target === "terminals" || target === "communication" || target === "timeline") return go(target);
 
   // The report target: the Report a problem sheet over the page on screen.
   if (target === "report") {

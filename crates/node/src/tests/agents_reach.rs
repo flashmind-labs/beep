@@ -104,3 +104,47 @@ fn the_root_folder_is_never_a_reach() {
     };
     assert!(!reach.holds(Path::new("/etc/passwd"), Access::Read));
 }
+
+#[test]
+fn a_discovered_repository_only_grants_reads_in_registered_checkouts() {
+    let dir = TempDir::new().expect("scratch folder");
+    let repo = dir.path().join("repo");
+    let other = dir.path().join("other");
+    let checkout = dir.path().join("linked");
+    fs::create_dir(&repo).unwrap();
+    fs::create_dir(&other).unwrap();
+    for args in [
+        &["init"][..],
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.test",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "test",
+        ],
+        &["worktree", "add", "--detach", "../linked"],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let checkout = paths::canonicalize(&checkout).expect("resolved linked checkout");
+    let other = paths::canonicalize(&other).expect("resolved unrelated directory");
+    let sessions = vec![repo];
+    for access in [Access::Read, Access::Diff] {
+        assert!(linked_checkout(&sessions, &checkout, access));
+        assert!(!linked_checkout(&sessions, &other, access));
+    }
+    for access in [Access::Write, Access::Device, Access::Work] {
+        assert!(!linked_checkout(&sessions, &checkout, access));
+    }
+}

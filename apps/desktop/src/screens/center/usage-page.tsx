@@ -9,7 +9,7 @@ import { Dropdown } from "../../ui/dropdown.tsx";
 import { money, plural, tokenCount } from "../../ui/format.ts";
 import { harnessMark, Icon, PROJECT_COLORS } from "../../ui/icons.tsx";
 import { Button, EmptyPanel, IconButton } from "../../ui/kit.tsx";
-import { DollarNote, PlanCards, ProjectTable } from "./usage-view.tsx";
+import { DollarNote, PlanCards, ProjectTable, useAccountLimits } from "./usage-view.tsx";
 import { UsageChart } from "./usage-chart.tsx";
 // The Usage page of Settings: what the coding agents used over a period, split by project,
 // harness or model, and how much of each plan is left.
@@ -27,7 +27,9 @@ export function UsageTabs() {
 }
 
 export function UsagePage() {
-  const { view, loaded, error } = useStore(usageReport), tab = useStore(usagePage, page => page.tab);
+  const { view: report, loaded, error } = useStore(usageReport), tab = useStore(usagePage, page => page.tab);
+  const { limits } = useAccountLimits(report?.limits ?? []);
+  const view = report && { ...report, limits };
   useEffect(() => { void readUsage(true); }, []);
 
   if (!view) return <EmptyPanel spin={!loaded && !error} error={!!error} text={error ? `Could not read the usage: ${error}` : loaded ? "Nothing used yet. What your coding agents use shows here." : "Reading usage…"} />;

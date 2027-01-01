@@ -725,7 +725,7 @@ pub(crate) fn in_folders(mut seen: Vec<Seen>, folders: &[PathBuf], limit: usize)
 /// A stable page boundary also distinguishes sessions with the same activity time.
 pub(crate) fn history_page(
     mut seen: Vec<Seen>,
-    folders: &[PathBuf],
+    folders: Option<&[PathBuf]>,
     limit: usize,
     before: Option<&HistoryCursor>,
 ) -> (Vec<Seen>, Option<HistoryCursor>) {
@@ -737,9 +737,9 @@ pub(crate) fn history_page(
     fn key(seen: &Seen) -> (Reverse<u64>, &str, &SessionId) {
         (Reverse(seen.last_activity), seen.agent.as_ref(), &seen.id)
     }
-    let mut under = Under::new(folders);
+    let mut under = folders.map(Under::new);
     seen.retain(|one| {
-        under.has(&one.cwd)
+        under.as_mut().is_none_or(|scope| scope.has(&one.cwd))
             && before.is_none_or(|before| {
                 key(one)
                     > (

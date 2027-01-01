@@ -3,6 +3,8 @@
 #[cfg(desktop)]
 pub(crate) mod app_menu;
 pub(crate) mod home_frame;
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub(crate) mod live;
 pub(crate) mod targets;
 pub(crate) mod window;
 

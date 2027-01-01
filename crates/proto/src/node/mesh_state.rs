@@ -352,6 +352,13 @@ pub enum Credential {
     Forgejo(ForgejoLogin),
     /// A coding agent's named account. A node from before names skips it.
     Agent(AgentLogin),
+    /// Only explicit owner keys are exported. Older nodes skip this variant.
+    ScopedGitHub {
+        token: crate::SecretText,
+        orgs: Vec<String>,
+        enabled: Vec<String>,
+        default: bool,
+    },
 }
 
 /// `terminal/<id>`: a terminal a desktop keeps running on a machine. The

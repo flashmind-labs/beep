@@ -6,7 +6,7 @@ declare module "@tanstack/history" {
 }
 
 const MAX_PAGES = 100;
-const paths = { home: "/", pane: "/pane", projects: "/projects", providers: "/providers", instructions: "/instructions", terminals: "/terminals", timeline: "/timeline", plugin: "/plugin" } satisfies Record<ViewName, string>;
+const paths = { home: "/", pane: "/pane", projects: "/projects", providers: "/providers", instructions: "/instructions", communication: "/communication", terminals: "/terminals", timeline: "/timeline", plugin: "/plugin" } satisfies Record<ViewName, string>;
 const root = createRootRoute();
 const routeTree = root.addChildren(
   Object.values(paths).map(path => createRoute({ getParentRoute: () => root, path })),

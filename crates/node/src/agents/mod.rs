@@ -37,6 +37,10 @@ mod codex_direct;
 mod continuation;
 #[cfg(feature = "host")]
 pub(crate) mod mcp_launch;
+#[cfg(all(feature = "host", unix))]
+pub(crate) mod native_thread;
+#[cfg(feature = "host")]
+pub mod profiles;
 #[cfg(feature = "host")]
 pub(crate) mod skill_disk;
 #[cfg(feature = "host")]
@@ -208,7 +212,7 @@ pub(crate) use session::Session;
 /// to the daemon, so they outlive the streams and the connection.
 pub struct Agents {
     /// Who works in which folder here, shared with sync.
-    occupancy: Occupancy,
+    pub(crate) occupancy: Occupancy,
     pub events: crate::events::Hub,
     /// The agents it can start, how their adapters stand and the user's
     /// settings for them.

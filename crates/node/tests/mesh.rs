@@ -635,6 +635,43 @@ async fn a_stranger_gets_no_shell() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn codex_lists_visible_cached_models_when_the_adapter_cannot_start() {
+    let desktop = desktop().await;
+    let node = Node::start(Config {
+        agent: Some(("/usr/bin/false".to_owned(), vec![])),
+        ..Config::default()
+    })
+    .await;
+    fs::write(
+        node.home.path().join(".codex/models_cache.json"),
+        json!({"models": [
+            {"slug": "hidden", "visibility": "hide"},
+            {"slug": "visible", "display_name": "Visible", "visibility": "list",
+             "supported_reasoning_levels": [{"effort": "high"}], "additional_speed_tiers": ["fast"]}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    node.join(&desktop.ticket(DeviceKind::Node).await).await;
+    let conn = desktop.reach(node.id).await;
+    let Reply::Done { text, failed } =
+        tool(&conn, Tool::HarnessInfo, json!({"harness": "codex"})).await
+    else {
+        panic!("no harness reply");
+    };
+    assert!(!failed, "{text}");
+    let answer: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(answer["model_selection"], "Listed");
+    let models = answer["models"].as_array().unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0]["id"], "visible");
+    assert_eq!(models[0]["name"], "Visible");
+    assert_eq!(models[0]["efforts"], json!(["high"]));
+    assert_eq!(models[0]["fast"], true);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_companion_starts_an_agent_installed_after_the_node_started() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -1202,6 +1239,124 @@ async fn asked(conn: &Link, request: SessionsRequest) -> SessionsReply {
         .expect("the node answered in time")
         .expect("the answer reads")
         .expect("the node answered")
+}
+
+#[tokio::test]
+async fn native_history_finds_claude_after_large_file_snapshots() {
+    let desktop = desktop().await;
+    let node = Node::start(Config::default()).await;
+    let project = node.home.path().join(".claude/projects/-srv-widget");
+    fs::create_dir_all(&project).expect("a project folder");
+    let id = "a7ecc910-d29a-4e9c-91a0-8d08a7cc07f4";
+    let snapshot = json!({"type":"file-history-snapshot", "snapshot":"x".repeat(110_000)});
+    let line = json!({"type":"user","cwd":"/srv/widget","sessionId":id,
+        "message":{"role":"user","content":"Read the notebook"}});
+    fs::write(
+        project.join(format!("{id}.jsonl")),
+        format!("{snapshot}\n{line}\n"),
+    )
+    .expect("a Claude log");
+
+    node.join(&desktop.ticket(DeviceKind::Node).await).await;
+    let conn = desktop.reach(node.id).await;
+    let SessionsReply::SessionPage { page } =
+        asked(&conn, SessionsRequest::NativeHistory { before: None }).await
+    else {
+        panic!("expected a page of native sessions");
+    };
+    assert!(
+        page.sessions
+            .iter()
+            .any(|row| row.agent == "claude" && row.id.as_ref() == id && row.cwd == "/srv/widget")
+    );
+}
+
+#[tokio::test]
+async fn native_codex_follows_the_current_segment_after_a_turn() {
+    let desktop = desktop().await;
+    let node = Node::start(Config::default()).await;
+    let id = "a7ecc910-d29a-4e9c-91a0-8d08a7cc07f4";
+    let first = rollout_on(&node, node.home.path(), id);
+    fs::File::open(&first)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(100))
+        .unwrap();
+    let current = first.with_file_name(format!("rollout-2026-11-05T00-00-00-{id}_second.jsonl"));
+    fs::copy(&first, &current).unwrap();
+    let mut writer = fs::OpenOptions::new().append(true).open(&current).unwrap();
+    use std::io::Write;
+    writeln!(
+        writer,
+        "{}",
+        json!({"type":"event_msg","payload":{"type":"task_started"}})
+    )
+    .unwrap();
+    node.join(&desktop.ticket(DeviceKind::Node).await).await;
+    let conn = desktop.reach(node.id).await;
+    let SessionsReply::SessionPage { page } =
+        asked(&conn, SessionsRequest::NativeHistory { before: None }).await
+    else {
+        panic!("missing history")
+    };
+    assert_eq!(
+        page.sessions.iter().filter(|s| s.id.as_ref() == id).count(),
+        1
+    );
+    let mut follow = ready(&conn, SESSION_FOLLOW_PROTOCOL).await;
+    follow
+        .tx
+        .send(&FollowSession {
+            agent: "codex".into(),
+            session: id.into(),
+            last: 100,
+            after: None,
+            patches: false,
+            shown: true,
+            detail: Detail::Full,
+        })
+        .await
+        .unwrap();
+    use beep_proto::node::agent::{Presence, SessionSource};
+    let status = |update: &SessionUpdate| match update {
+        SessionUpdate::Snapshot(page) | SessionUpdate::Delta(page) => match &page.source {
+            SessionSource::External(row) => Some(row.presence),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut log = Followed::default();
+    let initial = follow
+        .rx
+        .recv::<SessionUpdate>()
+        .await
+        .unwrap()
+        .expect("initial snapshot");
+    assert_eq!(status(&initial), Some(Presence::Working));
+    log.apply(initial);
+    writeln!(writer, "{}", json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Turn finished"}]}})).unwrap();
+    writeln!(
+        writer,
+        "{}",
+        json!({"type":"event_msg","payload":{"type":"task_complete"}})
+    )
+    .unwrap();
+    timeout(LIMIT, async {
+        loop {
+            let update = follow
+                .rx
+                .recv::<SessionUpdate>()
+                .await
+                .unwrap()
+                .expect("follow update");
+            let ready = status(&update) == Some(Presence::Waiting);
+            log.apply(update);
+            if ready && log.entries.iter().any(|e| e.text.contains("Turn finished")) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("updated without reopening");
 }
 
 async fn read_in(conn: &Link, root: &str, path: &str) -> SessionsReply {
@@ -3375,4 +3530,59 @@ cat > /dev/null
             dir.display()
         );
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn project_reply_reaches_the_same_agent_across_the_mesh() {
+    let desktop = desktop().await;
+    let work = TempDir::new().unwrap();
+    let folder = work.path().canonicalize().unwrap();
+    let sent = folder.join("sent.jsonl");
+    let script = ADAPTER.replace(
+        "cat > /dev/null",
+        r#"read -r line; log "$1"
+reply '{"stopReason":"end_turn"}'
+cat > /dev/null"#,
+    );
+    let node = Node::start(Config {
+        name: Some("training"),
+        agent: Some(adapter_of(&script, &sent)),
+        ..Config::default()
+    })
+    .await;
+    node.join(&desktop.ticket(DeviceKind::Node).await).await;
+    let peer = peer_node(&desktop).await;
+    let conn = peer.reach(node.id).await;
+    started(&desktop.reach(node.id).await, &folder)
+        .await
+        .unwrap();
+    line_sent(&sent, "session/prompt").await;
+    let parent = "219317ca-5c47-48e5-93d0-a5fc1d460800";
+    let task = json!({
+        "project": folder, "from": "source@box", "to": "s", "destination": "s@training",
+        "text": "Reviewed <parser>",
+        "message": { "message_id": "55acb8a1-c295-4675-b118-f8e07676e81b",
+          "in_reply_to": parent, "project": "test", "provider": "claude", "title": "Review" }
+    });
+    let Reply::Done { failed, text } = tool(&conn, Tool::ProjectChat, task).await else {
+        panic!("no project reply receipt");
+    };
+    assert!(!failed, "{text}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["accepted"],
+        true
+    );
+    let prompt = line_sent(&sent, "Reviewed").await;
+    assert!(
+        prompt.contains("mIZMXylxHSOWT0KX8HUYIAA") && prompt.contains("test/claude:source@box")
+    );
+    assert!(prompt.contains("&lt;parser&gt;"));
+    assert_eq!(
+        fs::read_to_string(sent)
+            .unwrap()
+            .matches("session/new")
+            .count(),
+        1
+    );
 }

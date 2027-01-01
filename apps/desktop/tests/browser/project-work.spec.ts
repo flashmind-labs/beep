@@ -57,8 +57,8 @@ test("Home's review walks the idle sessions by time, and keeps the order", async
   const now = Date.now();
   const ended = { machine_id: "build-box", machine_name: "build-box", id: "three", agent: "codex", title: "Bump the parser", cwd: "/srv/example/gadget", status: "ended", doing: null, started_at: now - 1000, last_activity: now, external: false, reviewer: false, parent: null };
   const later = { ...row("four", "Sort the tables", "idle", null, "/srv/example/gadget"), last_activity: now };
-  // Both idle sessions finished within the hour, so neither stretch starts folded.
-  const running = home.running.map(row => row.status === "idle" ? { ...row, last_activity: now - 60_000 } : row);
+  // A native Claude session stays visible even after weeks waiting for input.
+  const running = home.running.map(row => row.status === "idle" ? { ...row, agent: "claude", external: true, status: "waiting", last_activity: now - 21 * 86_400_000 } : row);
   await openDesktop(page, false, { mobile_paired: true, center_home: { ...home, running: [...running, later] }, session_moves: [], session_copies: [], projects_sessions: [ended] });
   await expect(page.locator("#sec-running").getByText("Bump the parser")).toBeVisible();
 

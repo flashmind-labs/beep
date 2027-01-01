@@ -114,6 +114,7 @@ tauri-plugin-sparkle-updater = { workspace = true, optional = true }
 block2.workspace = true
 # When the kernel started the process, for the startup timings in the log.
 libc.workspace = true
+notify.workspace = true
 # The application identity hook for notifications in unbundled development builds.
 mac-notification-sys.workspace = true
 objc2.workspace = true

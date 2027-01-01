@@ -9,6 +9,8 @@ import { commandKey } from "../../ui/platform.ts";
 // keystroke waits on nothing. The right arrow on a project lists its
 // sessions in place of the hits.
 import { invoke, listen } from "../../ui/tauri.ts";
+import { nativeHistory } from "../../stores/agents/sessions.ts";
+import { sessionKey } from "../../stores/agents/conversation-state.ts";
 import type { AgentRow } from "../../stores/agents/agents-state.ts";
 import {
   projectPaletteIndex,
@@ -196,6 +198,23 @@ let hits: Hit[] = [], sel = 0, drawnQuery = "";
 /// The project whose sessions are listed in place of the search's hits.
 let inside: Hit | null = null;
 let searching: PaletteSearch<Entry<AgentRow>> | null = null, back: HTMLElement | null = null;
+function includeNativeSessions(index: Index): Index {
+  const history = nativeHistory.getState();
+  if (!history.size) return index;
+  const sessions = index.sessions.slice();
+  const seen = new Set(sessions.flatMap(hit => hit.session ? [sessionKey(hit.session)] : []));
+  for (const { rows } of history.values()) for (const row of rows) {
+    const key = sessionKey(row);
+    if (seen.has(key)) continue;
+    const agent = row.agent === "agy" ? "Antigravity" : row.agent === "claude" ? "Claude" : "Codex";
+    const title = row.title?.trim() || `${agent} · ${row.id.slice(0, 8)}`;
+    sessions.push({ kind: "agent_session", id: key, title, detail: `${agent} · ${row.cwd} · ${row.machine_name}`,
+      keys: [title, row.cwd, agent, row.machine_name, row.id].map(s => s.toLowerCase()), session: row });
+    seen.add(key);
+  }
+  return { ...index, sessions };
+}
+
 const EMPTY_INDEX: Index = { actions: [], settings: [], code: [], projects: [], sessions: [], machines: [] };
 /// What the palette finds, as of the app's last word. Loaded when the palette
 /// opens and cleared when it closes so idle windows hold no duplicate index.
@@ -254,7 +273,7 @@ export function openPalette() {
       // A redraw of the same query keeps the row the user is on.
       const on = q === drawnQuery ? hits[sel] : undefined;
       const scoped = deps?.scope() ?? null;
-      const activeIndex = scoped ? projectPaletteIndex(index, scoped) : index;
+      const activeIndex = scoped ? projectPaletteIndex(index, scoped) : includeNativeSessions(index);
       const activeText = scoped ? projectPromptEntries(text, scoped) : text;
       const sessions = !scoped && inside ? sessionsOf(inside) : [];
       if (!sessions.length) inside = null;

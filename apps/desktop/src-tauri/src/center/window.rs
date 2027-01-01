@@ -192,6 +192,20 @@ fn build<R: Runtime>(
             None => builder.inner_size(MIN_WIDTH, MIN_HEIGHT).center(),
         };
     }
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    if let Some(live) = app.try_state::<super::live::Assets>() {
+        let assets = live.inner().clone();
+        builder = builder.on_web_resource_request(move |request, response| {
+            if let Some(bytes) = assets.get(request.uri().path()) {
+                *response.body_mut() = bytes.into();
+                response.headers_mut().remove("content-length");
+                response.headers_mut().insert(
+                    "cache-control",
+                    tauri::http::HeaderValue::from_static("no-store"),
+                );
+            }
+        });
+    }
     let window = builder.build().map_err(crate::host::failed)?;
     crate::host::open_view(&app.state::<App>(), &window);
 

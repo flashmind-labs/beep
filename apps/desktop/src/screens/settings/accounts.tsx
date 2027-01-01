@@ -1,13 +1,15 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AgentAccountsView, type AgentAccountActions } from "./agentaccounts-view.tsx";
 import { subscribeChanges, subscribeEach, topic } from "../../ui/mesh-events.ts";
+import { readUsage } from "../../stores/center/usage-store.ts";
+import { forgetIdentity } from "../../stores/settings/profile-identity.ts";
 import { accountName, codexTaskRunning, tokenDraft } from "../../stores/settings/agentaccounts.ts";
 import type { AgentAccounts, AgentAccountsState, CodexFlow, CodexLogin, SignOutTool } from "../../stores/settings/agentaccounts.ts";
 import type { SignInView } from "../../stores/machines/signin-state.ts";
 import { apiKeys, cliHost, draft as credentialDraft, editFor, forgejoTokenPage, ghChoices, GITHUB_TOKEN_PAGE, githubAccounts, hostOf, sameLogin, teaHas, teaOffers, unsavedProviders, type ApiKey, type ApiProvider, type CliLogins, type CredCheck, type Credential, type CredState, type GhFlow, type GitHubAccount } from "../../stores/settings/credentials.ts";
 import { copy } from "../../ui/clipboard.ts";
 import { Icon, type IconName } from "../../ui/icons.tsx";
-import { Button, GitChip, NO_AUTO, Picker, SkeletonRows, Spinner } from "../../ui/kit.tsx";
+import { Button, Checkbox, GitChip, NO_AUTO, Picker, SkeletonRows, Spinner } from "../../ui/kit.tsx";
 import type { Machine } from "../machines/machines.tsx";
 import { ensureMachines, MACHINES } from "../../stores/machines/machine-store.ts";
 import { openSignIn } from "../machines/signin.tsx";
@@ -21,6 +23,7 @@ import { formatAgo, reason } from "../../ui/format.ts";
 type CredMachines = { name: string; env?: { tools?: { name: string }[] } | null }[] | null;
 interface CredentialActions {
   edit(key: string): void; cancel(): void; save(url: string, secret: string, clear: () => void): void; remove(id: string): Promise<void>;
+  setOrganizations(id: string, enabled: string[] | null): Promise<void>;
   useCli(key: string): void; signIn(): void; cancelSignIn(): void; addAccount(open: boolean): void; useAccount(login: string): void; defaultAccount(id: string): Promise<void>; open(url: string): void;
 }
 function IconButton({ icon, label, onClick }: { icon: IconName; label: string; onClick: () => void | Promise<void> }) {
@@ -58,9 +61,47 @@ function CheckChip({ check, name, known }: { check: CredCheck | undefined; name:
   return known ? null : <GitChip kind="warn">not checked: Beep could not reach it</GitChip>;
 }
 function EditRemove({ actions, name, keyName, id }: { actions: CredentialActions; name: string; keyName: string; id: string }) { return <><IconButton icon="edit" label={`Replace the token for ${name}`} onClick={() => actions.edit(keyName)} /><IconButton icon="remove" label={`Remove ${name}`} onClick={() => actions.remove(id)} /></>; }
+function Organizations({ account, actions, close }: {
+  account: GitHubAccount; actions: CredentialActions; close(): void;
+}) {
+  const [selected, setSelected] = useState(account.enabled_orgs ?? account.orgs);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function save(enabled: string[] | null) {
+    setBusy(true);
+    setError("");
+    try {
+      await actions.setOrganizations(account.id, enabled);
+      close();
+    } catch (cause) {
+      setError(reason(cause));
+      setBusy(false);
+    }
+  }
+
+  return <div className="dgithub-orgs" role="group" aria-label={`Organizations for @${account.login}`}>
+    <span>Personal repositories for @{account.login} stay enabled.</span>
+    {account.orgs.map(org => <label key={org}>
+      <Checkbox checked={selected.includes(org)} disabled={busy}
+        change={on => setSelected(current => on ? [...current, org] : current.filter(name => name !== org))} />
+      {org}
+    </label>)}
+    <span className="dmut">Beep will use this account for selected owners only. This removes its default GH_TOKEN from new processes. GitHub token permissions stay unchanged.</span>
+    {error && <span className="derr" role="alert">{error}</span>}
+    <div className="l2">
+      <Button small look="primary" disabled={busy} onClick={() => void save(selected)}>Save selection</Button>
+      <Button small disabled={busy} onClick={close}>Cancel</Button>
+      {account.enabled_orgs != null && <Button small disabled={busy} onClick={() => void save(null)}>Restore unrestricted access</Button>}
+    </div>
+  </div>;
+}
+
 function Account({ account, state, machines, actions }: { account: GitHubAccount; state: CredState; machines: CredMachines; actions: CredentialActions }) {
-  const usable = !account.unreadable, cli = state.cli, ghHere = cli?.github_accounts?.some(g => sameLogin(g.login, account.login)) || cli?.github?.state === "signed_in", what = account.login ? `@${account.login}` : "GitHub", orgs = account.orgs ?? [], more = orgs.slice(3);
-  return <GitRow icon="github" name="GitHub" account={account.login ? `@${account.login}` : ""} usable={usable} tag={account.default && <GitChip title="GH_TOKEN on your machines">default</GitChip>} acts={<>{!usable && ghHere && <Use label="Use gh sign-in" busy={state.cliBusy === "github"} action={() => actions.useCli("github")} />}{!account.default && <DefaultButton action={() => actions.defaultAccount(account.id)} />}<EditRemove actions={actions} name={what} keyName={`github:${account.id}`} id={account.id} /></>} chips={<>{!usable && <GitChip kind="err">Re-enter this token</GitChip>}{orgs.slice(0, 3).map(org => <GitChip key={org}>{org}</GitChip>)}{more.length > 0 && <GitChip title={more.join(", ")}>+{more.length}</GitChip>}<CliChip cli="gh" machines={machines} /></>}>
+  const [managing, setManaging] = useState(false);
+  const usable = !account.unreadable, cli = state.cli, ghHere = cli?.github_accounts?.some(g => sameLogin(g.login, account.login)) || cli?.github?.state === "signed_in", what = account.login ? `@${account.login}` : "GitHub", orgs = account.enabled_orgs ?? account.orgs ?? [], more = orgs.slice(3);
+  return <GitRow icon="github" name="GitHub" account={account.login ? `@${account.login}` : ""} usable={usable} tag={account.default && <GitChip title={account.enabled_orgs == null ? "GH_TOKEN on your machines" : "Default for enabled owners only"}>default</GitChip>} acts={<>{!usable && ghHere && <Use label="Use gh sign-in" busy={state.cliBusy === "github"} action={() => actions.useCli("github")} />}{!account.default && <DefaultButton action={() => actions.defaultAccount(account.id)} />}<EditRemove actions={actions} name={what} keyName={`github:${account.id}`} id={account.id} /></>} chips={<>{!usable && <GitChip kind="err">Re-enter this token</GitChip>}{usable && <Button small aria-expanded={managing} onClick={() => setManaging(!managing)}>Manage organizations</Button>}{account.enabled_orgs != null && <GitChip>{orgs.length ? `${orgs.length} of ${account.orgs.length} enabled` : "Personal only"}</GitChip>}{orgs.slice(0, 3).map(org => <GitChip key={org}>{org}</GitChip>)}{more.length > 0 && <GitChip title={more.join(", ")}>+{more.length}</GitChip>}<CliChip cli="gh" machines={machines} /></>}>
+    {managing && <Organizations account={account} actions={actions} close={() => setManaging(false)} />}
     {!usable && state.cliError?.key === "github" && <span className="derr">{state.cliError.message}</span>}
   </GitRow>;
 }
@@ -244,6 +285,10 @@ const credActions: CredentialActions = {
   cancelSignIn() { invoke("cancel_gh_sign_in").catch(console.warn); },
   addAccount(open) { CRED.ghAdd = open; CRED.cliError = null; redrawCreds(); },
   useAccount(login) { void useLogin(`gh:${login}`, "github", async () => { await invoke("use_gh_account", { login }); CRED.ghAdd = false; }); },
+  async setOrganizations(id, enabled) {
+    await invoke("set_github_orgs", { id, enabled });
+    await loadCreds();
+  },
   defaultAccount(id) { return credentialCommand("set_default_github_account", { id }); },
   open(url) { invoke("open_url", { url }).catch(console.warn); },
 };
@@ -411,13 +456,24 @@ const agentActions: AgentAccountActions = {
     const named = accountName(name);
     if (named.name === null) { add.error = named.error; renderAgents(); return; }
     ACC.claudeFlow = true; add.error = ""; renderAgents();
-    try { await invoke("claude_sign_in", { name: named.name }); if (ACC.add === add) ACC.add = null; } catch (error) { add.error = String(error); }
+    try {
+      if (ACC.data?.native_profiles) await invoke("agent_profile", { agent: add.agent, name: named.name, logout: false });
+      else await invoke("claude_sign_in", { name: named.name });
+      forgetIdentity(add.agent, named.name);
+      if (ACC.add === add) ACC.add = null;
+      void readUsage(true);
+    } catch (error) { add.error = String(error); }
     ACC.claudeFlow = false; redrawAgents();
   },
   async removeNamed(agent, name) {
     ACC.busy = `remove:${agent}/${name}`; renderAgents();
     ACC.namedError = null;
-    try { await invoke("revoke_agent_token", { agentSlug: agent, name }); }
+    try {
+      if (ACC.data?.named.some(row => row.agent === agent && row.name === name && !row.token)) await invoke("agent_profile", { agent, name, logout: true });
+      else await invoke("revoke_agent_token", { agentSlug: agent, name });
+      forgetIdentity(agent, name);
+      void readUsage(true);
+    }
     catch (error) { ACC.namedError = { agent, text: String(error) }; }
     ACC.busy = ""; redrawAgents();
   },

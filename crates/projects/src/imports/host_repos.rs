@@ -191,7 +191,13 @@ async fn read_github_account(
         let page: Page<Vec<GitHubRepo>> = caller.get_page(&at).await?;
 
         for repo in page.items {
-            if repo.archived || repo.full_name.is_empty() {
+            if repo.archived
+                || repo.full_name.is_empty()
+                || opened
+                    .github
+                    .as_ref()
+                    .is_some_and(|login| !login.allows_repo(&repo.full_name))
+            {
                 continue;
             }
             let Some(updated_at) = repo

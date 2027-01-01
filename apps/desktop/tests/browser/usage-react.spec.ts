@@ -5,16 +5,35 @@ test("usage updates retain the open popover", async ({ page }) => {
   const spend = { cost_usd: 2 };
   const period = { total: spend, tokens: 0, projects: [spend], harnesses: [] };
   const usage = { limits: [{ agent: "codex", account: null, plan: "pro", machine_name: "Build box", as_of: 0, windows: [{ minutes: 300, used_percent: 20, resets_at: null, scope: null }] }], today: period, week: period, month: period };
-  await openDesktop(page, false, { usage_get: usage });
+  await openDesktop(page, false, {
+    usage_get: usage, settings: { name: "Build box (2)", mesh_name: "Build box" },
+    agent_profile_identity: { email: "personal@example.test", plan: "pro" },
+  });
   const button = page.getByRole("button", { name: /Codex/ });
+  await expect(button.locator(".us-account")).toHaveAttribute("title", "personal@example.test");
+  await expect(button).toHaveAccessibleName(/personal@example.test/);
   await button.click();
   const pop = page.getByRole("dialog", { name: "Plan usage and cost" });
-  await expect(pop).toBeVisible();
+  await expect(pop.getByText("personal@example.test")).toBeVisible();
+  await expect(pop.getByRole("heading")).toContainText("ChatGPT Pro");
   await pop.evaluate(element => { element.dataset.identity = "kept"; });
   const next = { ...usage, limits: [{ ...usage.limits[0], windows: [{ ...usage.limits[0].windows[0], used_percent: 35 }] }] };
   await page.evaluate(value => { window.__navigation.respond("usage_get", value); window.__navigation.notify("usage"); }, next);
   await expect(pop.getByText("35% used")).toBeVisible();
   await expect(pop).toHaveAttribute("data-identity", "kept");
+  await page.evaluate(() => window.__navigation.respond("agent_profile_identity", { email: "work@example.test", plan: "AI Ultra" }));
+  const limits = ["claude", "codex", "agy"].flatMap(agent => [null, "Work"].map((account, index) => ({
+    ...usage.limits[0], agent, account, email: agent === "agy" && !account ? "personal@alpha.test" : null, plan: null, machine_name: index || agent === "codex" ? "Build box" : "Other Mac", windows: [{ ...usage.limits[0].windows[0], used_percent: index ? 63 : 18 }],
+  })));
+  // Work is also connected on another machine. Preserve the distinct remote account.
+  limits.push({ ...limits[5], machine_name: "Server", email: "work@example.test", account: null, as_of: 10 });
+  limits.push({ ...limits[5], account: null, as_of: 100, windows: [{ ...usage.limits[0].windows[0], used_percent: 47 }] });
+  await page.evaluate(value => { window.__navigation.respond("usage_get", value); window.__navigation.notify("usage"); }, { ...usage, limits });
+  await expect(pop.locator(".us-email")).toHaveText(["work@example.test", "personal@example.test", "work@example.test", "personal@alpha.test", "work@example.test"]);
+  await expect(pop.getByRole("heading").last()).toContainText("Antigravity · AI Ultra");
+  await expect(page.locator(".us-pill .us-account")).toHaveText(["Other Mac", "Example", "personal", "work", "Alpha", "Example"]);
+  await expect(page.locator(".us-pill")).not.toHaveAccessibleName(/Default/);
+  await expect(page.locator(".us-pill .us-reading b")).toHaveText(["18%", "63%", "18%", "63%", "18%", "47%"]);
   await page.keyboard.press("Escape");
   await expect(pop).toHaveCount(0);
 });

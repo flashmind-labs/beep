@@ -486,6 +486,59 @@ pub enum SessionsRequest {
     Family {
         session: SessionId,
     },
+    /// Check for a native owner or address an existing Codex thread.
+    NativeThread {
+        agent: String,
+        session: SessionId,
+        prompt: Option<String>,
+    },
+    NativeControls {
+        agent: String,
+        session: SessionId,
+    },
+    NativeTurn {
+        session: SessionId,
+        prompt: String,
+        choice: NativeChoice,
+    },
+    /// A page of native session metadata independent of imported checkouts.
+    NativeHistory {
+        before: Option<HistoryCursor>,
+    },
+    /// Deliver only to the exact interactive owner the user opened.
+    NativeTerminalTurn {
+        agent: String,
+        session: SessionId,
+        terminal: u32,
+        pid: u32,
+        prompt: String,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeChoice {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub fast: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeControls {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub used: Option<u64>,
+    pub size: Option<u64>,
+    pub models: Vec<NativeModel>,
+    pub fast: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeModel {
+    pub id: String,
+    pub label: String,
+    pub efforts: Vec<String>,
+    pub default_effort: Option<String>,
+    pub fast: bool,
 }
 
 /// Operations on a CSV/TSV file served from disk without loading the whole file.
@@ -1016,6 +1069,26 @@ pub enum SessionsReply {
         more: bool,
         #[serde(default)]
         turns: Vec<TimelineTurn>,
+    },
+    /// The thread was found and any supplied message was accepted.
+    NativeThread {
+        available: bool,
+    },
+    /// The agent is the foreground process of this tmux pane.
+    NativePane {
+        socket: String,
+        pane: u32,
+        pid: u32,
+    },
+    /// A live Herdr terminal whose foreground agent owns this conversation.
+    NativeHerdr {
+        terminal: u32,
+        pid: u32,
+    },
+    /// The native process still owns the chat, even if its transcript looks idle.
+    NativeBusy {},
+    NativeControls {
+        controls: NativeControls,
     },
 }
 

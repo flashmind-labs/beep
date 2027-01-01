@@ -26,7 +26,6 @@ use super::{
 use crate::events::Hub;
 use crate::machine::env::locate::folder;
 use crate::occupancy::Occupancy;
-use crate::process::spawn_env;
 use anyhow::{Context, Result};
 use beep_proto::SessionId;
 use beep_proto::node::agent::{CheckoutPlan, ParentLink, Persona, StartTree, Status};
@@ -394,14 +393,7 @@ fn signs_in(agent: &str, account: Option<&AccountName>) -> Result<()> {
     let Some(account) = account else {
         return Ok(());
     };
-    let Ok(keeps) = AgentAccount::from_str(agent) else {
-        anyhow::bail!("{agent} has no named accounts; start it on its default account");
-    };
-    anyhow::ensure!(
-        spawn_env::has_account(keeps, account),
-        "this machine does not have {agent}'s account {account} yet; try again once it has synced, or add it in Agent accounts"
-    );
-    Ok(())
+    super::profiles::selected(agent, account).map(|_| ())
 }
 
 /// The folder a session asked to run in `cwd` runs in, with Beep's brief
@@ -485,7 +477,7 @@ impl Starter {
             review: start.review.is_some(),
             account: start
                 .account
-                .filter(|_| AgentAccount::from_str(&kind.name).is_ok()),
+                .filter(|_| kind.name == "agy" || AgentAccount::from_str(&kind.name).is_ok()),
             persona: start.persona.as_ref().map(Into::<Persona>::into),
             instructions: start
                 .persona
@@ -529,7 +521,7 @@ impl Starter {
             model: start.model,
             account: start
                 .account
-                .filter(|_| AgentAccount::from_str(&kind.name).is_ok()),
+                .filter(|_| kind.name == "agy" || AgentAccount::from_str(&kind.name).is_ok()),
             persona: start.persona.as_ref().map(Into::<Persona>::into),
             instructions: start
                 .persona

@@ -106,6 +106,7 @@ pub(crate) fn credentials(mesh: &Mesh) -> MachineCredentials {
 
     for (_, credential) in read::<Credential>(mesh, "credential/") {
         match credential {
+            Credential::ScopedGitHub { .. } => {}
             Credential::Env(secret) => out.env.push(secret),
             Credential::Forgejo(login) => out.forgejo.push(login),
             Credential::Agent(login) => out.agents.push(login),

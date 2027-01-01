@@ -80,3 +80,14 @@ test("add folder takes a typed path, offers nothing for a plain folder, and says
   await expect(sheet.getByRole("option", { name: /^Add / })).toHaveCount(0);
   await expect(sheet.getByText(/Syncthing/)).toHaveCount(0);
 });
+
+test("New conversation with no projects goes from folder selection to a focused draft", async ({ page }) => {
+  await openDesktop(page, false, {
+    center_home: home, machine_search: "/srv", list_machine_folder: checkout,
+    import_project: { name: "example/project", display_name: null, url: checkout.origin, machine_id: machine.id, machine_name: machine.name, folder: checkout.path, cloned: false },
+  });
+  await page.locator("#side").getByRole("button", { name: "New conversation", exact: true }).click();
+  await page.getByRole("dialog", { name: "Add a project" }).getByRole("button", { name: "Choose folder" }).click();
+  await page.getByRole("dialog", { name: "Add a folder" }).getByRole("option", { name: /^Add / }).click();
+  await expect(page.locator("#agdraft textarea")).toBeFocused();
+});

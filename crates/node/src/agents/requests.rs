@@ -280,13 +280,18 @@ pub async fn serve_sessions(
             .sessions_in(folders, limit)
             .await
             .map_or_else(failed, |sessions| SessionsReply::External { sessions }),
+        SessionsRequest::NativeHistory { before } => agents
+            .listings
+            .sessions_page(None, 128, before)
+            .await
+            .map_or_else(failed, |page| SessionsReply::SessionPage { page }),
         SessionsRequest::InFoldersPage {
             folders,
             limit,
             before,
         } => agents
             .listings
-            .sessions_page(folders, limit, before)
+            .sessions_page(Some(folders), limit, before)
             .await
             .map_or_else(failed, |page| SessionsReply::SessionPage { page }),
         SessionsRequest::Live { session } => live_reply(&agents, &session, None).await,
@@ -581,6 +586,57 @@ pub async fn serve_sessions(
                 .map_or_else(failed, |()| SessionsReply::ProcessStopped {}),
             _ => failed("the session has ended"),
         },
+        #[cfg(unix)]
+        SessionsRequest::NativeThread {
+            agent,
+            session,
+            prompt,
+        } => super::native_thread::request(
+            &agents.occupancy,
+            &agent,
+            &session,
+            prompt.as_deref(),
+            None,
+        )
+        .await
+        .unwrap_or_else(failed),
+        #[cfg(unix)]
+        SessionsRequest::NativeTerminalTurn {
+            agent,
+            session,
+            terminal,
+            pid,
+            prompt,
+        } => super::native_thread::terminal_turn(
+            &agents.occupancy,
+            &agent,
+            &session,
+            terminal,
+            pid,
+            &prompt,
+        )
+        .await
+        .unwrap_or_else(failed),
+        #[cfg(unix)]
+        SessionsRequest::NativeControls { agent, session } => {
+            super::native_thread::controls(&agents.occupancy, &agent, &session)
+                .await
+                .unwrap_or_else(failed)
+        }
+        #[cfg(unix)]
+        SessionsRequest::NativeTurn {
+            session,
+            prompt,
+            choice,
+        } => super::native_thread::request(
+            &agents.occupancy,
+            "codex",
+            &session,
+            Some(&prompt),
+            Some(&choice),
+        )
+        .await
+        .unwrap_or_else(failed),
         SessionsRequest::CloseExternal { agent, session } => agents
             .listings
             .close_external(&agent, &session)

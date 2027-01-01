@@ -59,6 +59,7 @@ export type CardAction =
   | { kind: "menu"; label: string; items: readonly MenuAction[] }
   | { kind: "agent"; item: AgentButtonItem }
   | { kind: "answer"; question: AgentQuestion; answer(reply: string): Promise<void> }
+  | { kind: "dismiss"; run(): void }
   | { kind: "close"; run(): void };
 
 function ActionButton({ action, title }: { action: CardAction; title: string }) {
@@ -68,6 +69,7 @@ function ActionButton({ action, title }: { action: CardAction; title: string }) 
     case "agent": return <span style={{ display: "contents" }} onClick={event => event.stopPropagation()}><AgentButton item={action.item} /></span>;
     case "run": return <Button {...action.windowProps?.clicks} {...action.windowProps?.menu} look={action.primary ? "primary" : "secondary"} small onClick={event => { event.stopPropagation(); action.run(); }}>{action.label}</Button>;
     case "answer": return <Answers key={action.question.id} question={action.question} answer={action.answer}/>;
+    case "dismiss": return <IconButton icon="close" label={`Dismiss ${title} from Needs you`} title="Dismiss from Needs you" look="quiet" small className="bd-dismiss" onClick={event => { event.stopPropagation(); action.run(); }} />;
     case "close": return <IconButton icon="close" label="Close" look="quiet" small className="bd-close" onClick={event => { event.stopPropagation(); action.run(); }} />;
     case "several": return <span className="bd-acts">{action.actions.map((each, index) => <ActionButton key={index} action={each} title={title}/>)}</span>;
   }

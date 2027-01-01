@@ -1,9 +1,9 @@
-import { AttachmentBatch, ImagePreview, RemoveChip } from "./composer-ui.tsx";
+import { AttachmentBatch, speedNote, ImagePreview, RemoveChip } from "./composer-ui.tsx";
 import { identity } from "../../ui/parts.tsx";
 import { agentMessage } from "../../stores/agents/session-frame-state.ts";
 import { Button, ProgressBar, Spinner } from "../../ui/kit.tsx";
 import { useLayoutEffect, useRef } from "react";
-import { shortSize, transferSpeed, type Transfer } from "../../stores/agentpane/files-state.ts";
+import { shortSize } from "../../stores/agentpane/files-state.ts";
 import { paneSession } from "../../stores/agentpane/pane-state.ts";
 import { Icon } from "../../ui/icons.tsx";
 import { AG } from "../../stores/agents/agents-state.ts";
@@ -15,12 +15,6 @@ import { MN, currentMentions, endReveal, removeAttached, removeMention, setAttac
 import { showAgentAttachments } from "./composer-ui.tsx";
 import { S } from "../../stores/bar/core.ts";
 import { redrawAgentHints } from "./session-head.tsx";
-
-/// " · 4.2 MB/s" after a slow transfer's percentage, or nothing.
-export const speedNote = (transfer: Transfer) => {
-  const speed = transferSpeed(transfer);
-  return speed ? ` · ${speed}` : "";
-};
 
 /// The chips of waiting images above the field, as in the mock.
 export function drawAgentAttached() {

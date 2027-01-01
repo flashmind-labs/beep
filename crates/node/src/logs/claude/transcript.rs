@@ -51,9 +51,6 @@ const MAX_TOOL: usize = 160;
 pub(crate) struct Said {
     /// Where it works now: the folder of its newest tool line.
     pub(crate) cwd: Option<String>,
-    /// The folder it was started in, which Claude Code files it under and
-    /// resumes it in, wherever it worked since.
-    pub(crate) launched: Option<String>,
     pub(crate) title: Option<String>,
     /// A title the user set, which wins over the generated one.
     custom_title: Option<String>,
@@ -194,7 +191,6 @@ impl Digest {
         // tool line moves the folder: a restart alone must not leave the
         // worktree the session works in.
         if let Some(cwd) = value["cwd"].as_str() {
-            self.said.launched.get_or_insert_with(|| cwd.to_owned());
             if self.said.cwd.is_none() || runs_tool(&value) {
                 self.said.cwd = Some(cwd.to_owned());
             }
@@ -812,6 +808,37 @@ pub(crate) fn head(path: &Path) -> io::Result<Digest> {
     let len = file.metadata()?.len();
     let head = read_from(&mut file, 0, len.min(HEAD))?;
     Ok(Digest::for_file(path, &head.text, true))
+}
+
+/// Compacted Claude histories can start with many file snapshots before
+/// the first working directory. Scan complete records only until we find it,
+/// keeping memory bounded even for a single very large attachment.
+pub(crate) fn launch_folder(path: &Path) -> io::Result<Option<String>> {
+    #[derive(serde::Deserialize)]
+    struct Location {
+        cwd: String,
+    }
+
+    let mut reader = BufReader::with_capacity(HEAD as usize, File::open(path)?);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader
+            .by_ref()
+            .take(MAX_WINDOW)
+            .read_until(b'\n', &mut line)?
+            == 0
+        {
+            return Ok(None);
+        }
+        if !line.ends_with(b"\n") {
+            reader.skip_until(b'\n')?;
+            continue;
+        }
+        if let Ok(location) = serde_json::from_slice::<Location>(&line) {
+            return Ok(Some(location.cwd));
+        }
+    }
 }
 
 /// Where a replay begins among a file's entries.

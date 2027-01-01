@@ -98,6 +98,26 @@ pub(super) async fn read_claude(command: Command) -> Result<Option<PlanUsage>> {
     Ok(claude_plan(&answer["response"], unix_now()))
 }
 
+pub(super) async fn codex_identity(command: Command) -> Option<Value> {
+    let initialize = json!({
+        "id": 1,
+        "method": "initialize",
+        "params": {"clientInfo": {"name": "beep-node", "version": env!("CARGO_PKG_VERSION")}},
+    });
+    exchange(command, vec![initialize], |line| {
+        match line["id"].as_u64() {
+            Some(1) => Step::Send(vec![
+                json!({"method":"initialized"}),
+                json!({"id":2,"method":"account/read","params":{"refreshToken":false}}),
+            ]),
+            Some(2) => Step::Done(line["result"]["account"].clone()),
+            _ => Step::Wait,
+        }
+    })
+    .await
+    .ok()
+}
+
 /// Codex's plan usage; `None` when it is signed in with an API key.
 pub(super) async fn read_codex(command: Command) -> Result<Option<PlanUsage>> {
     let initialize = json!({
@@ -122,6 +142,46 @@ pub(super) async fn read_codex(command: Command) -> Result<Option<PlanUsage>> {
     }
 
     Ok(codex_plan(&answer["result"], unix_now()))
+}
+
+/// The ACP tier extension reports the plan separately from quota windows.
+/// Never send a prompt or enable the workspace's agents, tools or hooks.
+#[cfg(target_os = "macos")]
+pub(super) async fn agy_tier(mut command: Command, scratch: &std::path::Path) -> Option<String> {
+    command
+        .current_dir(scratch)
+        .args([
+            "acp",
+            "--stdio",
+            "--include-default-customizations=false",
+            "--gemini-dir",
+        ])
+        .arg(scratch.join(".gemini"));
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":1,"clientCapabilities":{},
+        "clientInfo":{"name":"beep-node","version":env!("CARGO_PKG_VERSION")}
+    }});
+    let tier = exchange(command, vec![initialize], |line| {
+        match line["id"].as_u64() {
+            Some(1)
+                if line["result"]["agentCapabilities"]["_meta"]["antigravity"]["tier"] == true =>
+            {
+                Step::Send(vec![
+                    json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{
+                        "cwd":scratch,"mcpServers":[]
+                    }}),
+                ])
+            }
+            Some(1) => Step::Done(Value::Null),
+            Some(2) => Step::Done(line["result"]["_meta"]["antigravity"]["tier"]["name"].clone()),
+            _ => Step::Wait,
+        }
+    })
+    .await
+    .ok()?;
+    let name = tier.as_str()?.trim();
+    (!name.is_empty() && name.len() <= 80 && !name.chars().any(char::is_control))
+        .then(|| name.to_owned())
 }
 
 /// Antigravity's plan usage; `None` when it reports no limits, such as on
@@ -261,6 +321,7 @@ fn claude_plan(usage: &Value, at: u64) -> Option<PlanUsage> {
         windows,
         credits: Vec::new(),
         account: None,
+        email: None,
         at,
     })
 }
@@ -295,6 +356,7 @@ pub(crate) fn codex_plan(result: &Value, at: u64) -> Option<PlanUsage> {
         windows,
         credits: Vec::new(),
         account: None,
+        email: None,
         at,
     })
 }
@@ -345,6 +407,7 @@ fn agy_plan(data: &Value, at: u64) -> Option<PlanUsage> {
         windows,
         credits: Vec::new(),
         account: None,
+        email: None,
         at,
     })
 }

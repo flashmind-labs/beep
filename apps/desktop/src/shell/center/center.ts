@@ -34,7 +34,7 @@ import { state, pagesAccount, keepPagesFile, listsChanged, sessionsChanged, sess
 import { draw, homeTab, jump } from "../../screens/center/home.tsx";
 import { openDetachedWindow } from "./views.tsx";
 import { windowHistory } from "../../stores/center/window-router.ts";
-import { currentLocation, windowAlone, aloneProject, go, goHistory, hasHistory, openFromMain } from "../../parts/center/nav.ts";
+import { currentLocation, windowAlone, aloneProject, go, goHistory, hasHistory, openScreen, openFromMain } from "../../parts/center/nav.ts";
 import { drawSide, paneOn, projectHere } from "./sidebar.tsx";
 import { openProjects, addProject, openAddMachine } from "../../parts/project/addflow.ts";
 import { openProjectWindow } from "../../parts/project/projectops.ts";
@@ -238,11 +238,11 @@ function onWindowKey(e: KeyboardEvent) {
 }
 
 /// ⌘N: the agent view with an empty conversation and the start input, focused, in the project on
-/// screen or the one used last; Home, which offers to add one, without a project.
+/// screen or the one used last; ask for a project first if there is none.
 function newAgentHere() {
   const to = projectHere(), rows = projectRows() ?? [];
   const project = to?.project ?? projectsByUse(rows, recentProjects(), (state.home?.running ?? []).filter(sessionVisible), state.home?.projects ?? [])[0]?.name ?? null;
-  if (project === null) return jump();
+  if (project === null) return openScreen({ screen: "addproject", after: "draft" });
 
   go("pane", { draft: { project, machine: to?.machine ?? null } });
 }

@@ -62,10 +62,15 @@ pub(crate) fn rollout(root: &Path, thread: &str) -> Option<PathBuf> {
     }
 
     let suffix = format!("-{thread}.jsonl");
+    let segment = format!("-{thread}_");
     let named = |path: &Path| {
         path.file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(&suffix))
+            .is_some_and(|name| {
+                name.starts_with("rollout-")
+                    && (name.ends_with(&suffix)
+                        || (name.contains(&segment) && name.ends_with(".jsonl")))
+            })
     };
     newest_files(&root.join("sessions"), 3, &named)
         .into_iter()

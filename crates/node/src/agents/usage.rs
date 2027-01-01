@@ -118,9 +118,35 @@ impl Usage {
                 .map(move |account| (name, account))
         })
         .chain(std::iter::once((AgentSlug::AGY.as_ref(), None)))
+        .chain(super::profiles::AGENTS.into_iter().flat_map(|agent| {
+            super::profiles::names(agent)
+                .into_iter()
+                .map(move |name| (agent, Some(name)))
+        }))
         .map(|(name, account)| self.read_plan(name, account))
         .collect::<FuturesUnordered<_>>();
         reads.collect::<Vec<()>>().await;
+    }
+
+    /// Resolve the email in the same CLI profile as the usage report.
+    async fn agy_email(&self, account: Option<&AccountName>) -> Option<String> {
+        let (mut command, _lease) = self.catalog.cli("agy", account, &["login", "--status"])?;
+        let output =
+            tokio::time::timeout(Duration::from_secs(5), command.kill_on_drop(true).output())
+                .await
+                .ok()?
+                .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).ok()?;
+        let email = text
+            .split_once("Signed in as ")?
+            .1
+            .split_whitespace()
+            .next()?;
+        (email.contains('@') && email.len() <= 320 && !email.chars().any(char::is_control))
+            .then(|| email.to_owned())
     }
 
     /// Reads `name`'s plan on `account` into the hub.
@@ -130,7 +156,7 @@ impl Usage {
             "codex" => plans::CODEX_ARGS,
             _ => plans::AGY_ARGS,
         };
-        let Some(command) = self.catalog.cli(name, account.as_ref(), args) else {
+        let Some((command, _lease)) = self.catalog.cli(name, account.as_ref(), args) else {
             return;
         };
         let read = match name {
@@ -140,7 +166,13 @@ impl Usage {
         };
 
         match read {
-            Ok(Some(plan)) => self.hub.set_plan(PlanUsage { account, ..plan }),
+            Ok(Some(mut plan)) => {
+                if name == "agy" {
+                    drop(_lease);
+                    plan.email = self.agy_email(account.as_ref()).await;
+                }
+                self.hub.set_plan(PlanUsage { account, ..plan });
+            }
             Ok(None) => {}
             Err(e) => log::info!("{name} plan usage not read: {e:#}"),
         }
@@ -239,6 +271,7 @@ impl UsageHub {
             let of = (plan.agent.clone(), plan.account.clone());
             let changed = plans.get(&of).is_none_or(|before| {
                 before.plan != plan.plan
+                    || before.email != plan.email
                     || before.windows != plan.windows
                     || before.credits != plan.credits
             });

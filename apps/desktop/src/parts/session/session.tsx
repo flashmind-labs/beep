@@ -4,7 +4,8 @@
 import { isManagerChat } from "../../stores/agents/assistant-state.ts";
 import { state } from "../../stores/center/state.ts";
 import { clearTransientComposerUi, disposeQueue } from "./composer-ui.tsx";
-import { SessionField, SessionHead } from "./session-frame.tsx";
+import { paneModel } from "./media-layout.ts";
+import { type NativePane, type NativeShortcut, SessionField, SessionHead } from "./session-frame.tsx";
 import { agentMessage, sessionBody, showSessionFrame } from "../../stores/agents/session-frame-state.ts";
 import { followsOnly, isOpen, keepLog, frameStale, keptLogs, openSession, resumeFollow, openState, sessionPicks, setNote, trimKeptLogs, turnRuns } from "./open-state.ts";
 import { bindSessionStash } from "./stash.ts";
@@ -17,7 +18,8 @@ import { $, type AgentReturn, bar, S, setView } from "../../stores/bar/core.ts";
 import { sessionProject } from "../project/sessionproject.ts";
 import { projectWindowProps } from "../project/projectops.ts";
 import { showFailure } from "../../ui/failbanner-view.tsx";
-import { rebindPane, restorePane, startPane } from "./media.ts";
+import { START_SIZE, type TerminalRow } from "../../stores/terminals/terminal-state.ts";
+import { openTerminal, rebindPane, restorePane, startPane } from "./media.ts";
 import { openLinked } from "./pane-open.ts";
 import { followsAfterScroll, gapOf, markPlace, pinWait, returnScroll } from "../../stores/agents/logscroll.ts";
 import { loadOlder } from "./older.ts";
@@ -201,7 +203,58 @@ export function drawAgentFrame(inPlace = false, kept: ChatBody | null = null) {
   const usage = page.usage ? sessionUsage(page.usage) : null, placed = mode === "writable" || mode === "native";
   const head = <SessionHead agent={s.agent} {...headText(s)} openProject={project?.open ?? null} windowProps={project ? projectWindowProps(project.name) : null} cwd={s.cwd} machine={s.machine_name} machineId={s.machine_id} session={s.id} usage={usage} placed={placed} moveKey={agentKey(s)} saveTitle={starting ? null : saveTitle}
     showChanges={() => showChanges(false)} menu={event => openHeadMenu(event.nativeEvent, AG.page?.session ?? s)} />;
-  const field = <SessionField mode={mode} name={isManagerChat(s, state.home?.projects ?? []) ? "the manager" : k.name} banner={banner} moveKey={agentKey(s)} machine={s.machine_id} session={s.id} continueHere={continueHere} attach={agentDrop} draft={conversationKey(s)} removeLast={removeLastAttachment} send={submitAgentMessage} stop={() => void interruptAgent()} openParent={openParent} retry={starting && s.status !== "starting" ? () => void retryStart() : null} cancel={() => void closeOpenSession()} />;
+  const nativeAgent = s.external && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(s.id) && mode !== "native" && !starting
+    && (s.agent === "codex" || s.agent === "claude" || s.agent === "agy") ? s.agent : null;
+  const nativeSent = () => {
+    const owner = AG.open;
+    if (!owner || !sameSession(owner, s) || !isOpen(owner)) return;
+    // Rejoin from the held cursor after a native write, even when the
+    // original owner rotated its log while this pane stayed mounted.
+    dropFollow(owner);
+    void pollAgent(true);
+  };
+  const attachNative = async (pane: NativePane | null, shortcut: NativeShortcut | null) => {
+    const owner = AG.open;
+    if (!sameSession(owner, s)) return;
+    if (!nativeAgent || (!pane && nativeAgent === "codex") || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(s.id)) {
+      throw new Error("Invalid native conversation");
+    }
+    const path = 'export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"';
+    let command: string;
+    if (pane?.kind === "herdr") {
+      command = `${path} && exec hc attach t${pane.terminal}`;
+    } else if (pane) {
+      const tmux = `tmux -L '${pane.socket}'`;
+      const target = `%${pane.pane}`;
+      // The pane may have returned to its shell between the request and the PTY opening.
+      command = `${path} && tty=$(/bin/ps -p ${pane.pid} -o tty= | tr -d ' ') && test -n "$tty" && test "$(${tmux} display-message -p -t ${target} '#{pane_tty} #{pane_current_command} #{pane_id}')" = "/dev/$tty ${nativeAgent} ${target}" && exec ${tmux} attach-session -f ignore-size -t ${target}`;
+    } else {
+      const args = nativeAgent === "claude" ? `claude attach ${s.id.slice(0, 8)}` : `agy --server --conversation ${s.id}`;
+      command = `exec env PATH="$HOME/.local/bin:$PATH" ${args}`;
+    }
+    const terminals = await invoke<TerminalRow[] | null>("terminals_for_session", { sessionId: s.id });
+    if (!isOpen(owner)) return;
+    const existing = terminals?.find(t => t.machine_id === s.machine_id && t.command === command && t.state === "running");
+    if (shortcut) {
+      const view = paneModel.getState();
+      const term = existing && view.tabs.find(tab => tab.term?.row.id === existing.id && Object.values(view.on).includes(tab.id))?.term;
+      if (!term || term.link.kind !== "attached" || term.watching || !term.screen.el.isConnected) {
+        throw new Error("Open the original terminal and wait for it to connect.");
+      }
+      // Never submit or clear a draft in a shared terminal.
+      const data = typeof shortcut === "string" ? shortcut : shortcut.files;
+      if (!data || /[\x00-\x1f\x7f]/.test(data)) throw new Error("Use a file name without control characters.");
+      term.screen.focus();
+      await invoke("terminal_input", { id: term.row.id, view: term.view, data });
+      return;
+    }
+    const row = existing ?? await invoke<TerminalRow | null>("terminal_open", { terminal: {
+      project: project?.name ?? "", machineId: s.machine_id, name: k.name, command, cwd: s.cwd, sessionId: s.id, ...START_SIZE,
+    } });
+    if (!row) throw new Error("Could not open the native terminal.");
+    if (isOpen(owner)) openTerminal(row);
+  };
+  const field = <SessionField cwd={s.cwd} revision={s.last_activity ?? 0} nativeAgent={nativeAgent} nativeSent={nativeSent} attachNative={attachNative} mode={mode} name={isManagerChat(s, state.home?.projects ?? []) ? "the manager" : k.name} banner={banner} moveKey={agentKey(s)} machine={s.machine_id} session={s.id} continueHere={continueHere} attach={agentDrop} draft={conversationKey(s)} removeLast={removeLastAttachment} send={submitAgentMessage} stop={() => void interruptAgent()} openParent={openParent} retry={starting && s.status !== "starting" ? () => void retryStart() : null} cancel={() => void closeOpenSession()} />;
   keepLog(sessionKey(s), b, page);
   showSessionFrame({ head, field, place: placed ? { moveKey: agentKey(s), machine: s.machine_name, branch: checkoutName(s), usage } : null, body: b, hints: agentHints() }, inPlace, disposeQueue);
   clearTransientComposerUi();
@@ -273,12 +326,19 @@ export function drawAgentFrame(inPlace = false, kept: ChatBody | null = null) {
 
   b.oncontextmenu = e => fileLinkMenu(e, { machineId: s.machine_id, root: s.cwd }, s.id, openLinked, (ref, beside) => { void openSessionLink(ref, beside); });
   drawAgentBody();
+  // The native composer and the virtual log finish layout after attachment.
+  // Only follow the initial opening, never a reader who has started scrolling.
+  if (!inPlace && b.stuck !== false) requestAnimationFrame(() => {
+    if (b === sessionBody() && b.stuck !== false && !b.touching && b.wheel == null && !b.hasAttribute("data-reading")) {
+      restoreAgentScroll(b);
+    }
+  });
   // On a touch layout a focused composer raises the keyboard and lays the page out for it;
   // switching conversations puts the previous conversation's keyboard away.
   if (document.body.classList.contains("mobile")) {
     if (!inPlace && document.activeElement instanceof HTMLElement && document.activeElement.matches("textarea, input")) document.activeElement.blur();
   } else if (agentMessage.current && document.activeElement !== agentMessage.current) {
-    agentMessage.current.focus();
+    agentMessage.current.focus({ preventScroll: true });
   }
   bar.onclick = agentClick;
 }

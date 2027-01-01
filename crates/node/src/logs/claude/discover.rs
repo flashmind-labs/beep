@@ -459,7 +459,7 @@ fn summary(transcript: &Transcript, before: Option<Summary>) -> io::Result<Summa
 
 /// The folder the transcript at `path` was started in.
 fn launched(store: &Store, path: &Path) -> io::Result<Option<String>> {
-    let read = || transcript::head(path).map(|head| head.said.launched);
+    let read = || transcript::launch_folder(path);
     store.memos.cwds.read(path, read)
 }
 

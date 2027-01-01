@@ -1,3 +1,4 @@
+import { usePlanEmails, useProfileIdentity } from "../../stores/settings/profile-identity.ts";
 import { Button } from "../../ui/kit.tsx";
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import { agentLabel } from "../../stores/project/projects-state.ts";
@@ -17,10 +18,16 @@ function Provider({ provider }: { provider: string }) {
   const mark = providerMark(provider);
   return mark ? <span className="us-mk">{mark}</span> : <span>{providerName(provider)}</span>;
 }
-function Limits({ plan, now }: { plan: PlanLimits; now: number }) {
+type DisplayPlan = PlanLimits & { localProfile?: PlanLimits };
+function Limits({ plan, now }: { plan: DisplayPlan; now: number }) {
   const credits = plan.credits ?? [], single = !plan.windows.length && credits.length === 1;
-  const name = [agentLabel(plan.agent), plan.account, planName(plan.agent, plan.plan), single ? `${providerName(credits[0].provider)} credits` : ""].filter(Boolean).join(" · ");
-  return <section className="us-card"><h5 title={`Read on ${plan.machine_name}`}><span>{harnessMark(plan.agent) && <Mark agent={plan.agent} />}{name}</span><span>{asOf(plan.as_of, now)}</span></h5>
+  const profile = plan.localProfile ?? plan;
+  const { info, plan: tier } = useProfileIdentity(profile.agent, profile.account, plan.as_of, profile.machine_name);
+  const account = plan.email || info?.email || plan.account || (plan.agent === "agy" ? plan.machine_name : null);
+  const sameLogin = !plan.email || plan.email.toLowerCase() === info?.email.toLowerCase();
+  const label = planName(plan.agent, plan.plan) || (sameLogin ? tier : null);
+  const name = [agentLabel(plan.agent), label, single ? `${providerName(credits[0].provider)} credits` : ""].filter(Boolean).join(" · ");
+  return <section className="us-card"><h5 title={`Read on ${plan.machine_name}`}><span>{harnessMark(plan.agent) && <Mark agent={plan.agent} />}{name}{account && <small className="us-email" title={account}>{account}</small>}</span><span>{asOf(plan.as_of, now)}</span></h5>
     {plan.windows.map((window, index) => { const used = windowUsed(window), reset = window.resets_at != null ? ` · resets ${resetName(window.resets_at, now)}` : ""; return <div className="us-lim" key={index}><span>{windowName(window)}</span><small>{used}% used{reset}</small><Bar used={used} /></div>; })}
     {credits.map((credit, index) => <Fragment key={index}><div className="us-row"><span>{single ? creditScope(credit.scope) : `${providerName(credit.provider)} · ${creditScope(credit.scope)}`}</span><span>{credit.remaining_full ?? creditAmount(credit, credit.remaining)} remaining</span></div><div className="us-row"><small>{credit.resets ? `Resets ${credit.resets}` : ""}</small><small>{credit.used_full ?? creditAmount(credit, credit.used)} used · {credit.total_full ?? creditAmount(credit, credit.total)} total</small></div>{credit.provider === "openrouter" && credit.scope === "api_key" && credit.remaining == null && <div className="us-note">Account balance unavailable.</div>}</Fragment>)}
   </section>;
@@ -34,8 +41,42 @@ function Voice({ voice, now }: { voice: VoiceUsage; now: number }) {
   </section>;
 }
 /// Every plan, balance and voice account, a card each.
+export function useAccountLimits(sources: PlanLimits[]) {
+  const localEmail = usePlanEmails(sources);
+  const emailFor = (plan: PlanLimits) => plan.email || localEmail(plan);
+  const latest = new Map<string, PlanLimits>();
+  const keyFor = (plan: PlanLimits) => {
+    const email = plan.agent === "agy" && emailFor(plan)?.trim().toLowerCase();
+    return email ? email : null;
+  };
+
+  for (const plan of sources) {
+    const key = keyFor(plan);
+    if (!key) continue;
+    const previous = latest.get(key);
+    if (!previous || plan.as_of > previous.as_of ||
+        (plan.as_of === previous.as_of && localEmail(plan) && !localEmail(previous))) latest.set(key, plan);
+  }
+
+  // Retain the local profile for plan details while showing the freshest quota.
+  const displayed = new Set<string>();
+  const limits: DisplayPlan[] = [];
+  for (const plan of sources) {
+    const key = keyFor(plan);
+    if (!key) { limits.push(plan); continue; }
+    if (displayed.has(key)) continue;
+    displayed.add(key);
+    const recent = latest.get(key) ?? plan;
+    const local = sources.find(source => keyFor(source) === key && localEmail(source)?.toLowerCase() === key);
+    limits.push(local && local !== recent
+      ? { ...recent, localProfile: local, email: key }
+      : recent);
+  }
+  return { limits, emailFor };
+}
+
 export function PlanCards({ view, now }: { view: UsageView; now: number }) {
-  return <>{view.limits.filter(plan => plan.windows.length || plan.credits?.length).map((plan, i) => <Limits key={i} plan={plan} now={now} />)}{view.voice && <Voice voice={view.voice} now={now} />}</>;
+  return <>{view.limits.filter(plan => plan.windows.length || plan.credits?.length).map(plan => <Limits key={JSON.stringify([plan.machine_name, plan.agent, plan.account])} plan={plan} now={now} />)}{view.voice && <Voice voice={view.voice} now={now} />}</>;
 }
 
 export function DollarNote() { return <div className="us-note">Dollars are API spend. ~ is what plan use would cost on the API, not in the total.</div>; }
@@ -133,12 +174,28 @@ function Period({ view, periodKey, allProjects, filter, narrow, pick, more }: {
 }
 export function UsageWidget({ view, open, period, allProjects, filter, narrow, toggle, pick, more, openPage }: { view: UsageView; open: boolean; period: PeriodKey; allProjects: boolean; filter: UsageFilter; narrow(filter: UsageFilter): void; toggle(): void; pick(key: PeriodKey): void; more(): void; openPage: (() => void) | null }) {
   const pop = useRef<HTMLDivElement>(null), dialog = useDialogRef(pop), shown = view[period] ?? view.today;
-  const plans = pillPlans(view.limits).map(plan => {
-    const name = [agentLabel(plan.agent), plan.account, plan.model].filter(Boolean).join(" ");
-    const readings = plan.windows.map(window => `${windowUsed(window)}% used (${windowName(window)})`);
-    return { ...plan, label: `${name} ${readings.join(", ")}` };
+  const { limits, emailFor } = useAccountLimits(view.limits);
+  const accounts = limits.map(plan => {
+    const identity = emailFor(plan) || plan.account;
+    const domain = identity?.split("@")[1]?.toLowerCase();
+    return { plan, identity, domain };
   });
-  const balances = view.limits.flatMap(plan => plan.credits ?? []).filter(credit => credit.remaining != null).map(credit => ({
+  const plans = accounts.flatMap(({ plan: source, identity, domain }) => {
+    const peers = accounts.filter(other => other.plan.agent === source.agent);
+    const address = identity || (peers.length > 1 ? source.machine_name : null);
+    let accountLabel = address;
+    if (domain && identity) {
+      const brand = domain.split(".")[0];
+      const shared = peers.some(other => other.plan !== source && other.domain?.split(".")[0] === brand);
+      accountLabel = shared ? identity.split("@")[0] : brand === "icloud" ? "iCloud" : brand.charAt(0).toUpperCase() + brand.slice(1);
+    }
+    return pillPlans([source]).map(plan => {
+      const name = [agentLabel(plan.agent), address, plan.model].filter(Boolean).join(" ");
+      const readings = plan.windows.map(window => `${windowUsed(window)}% used (${windowName(window)})`);
+      return { ...plan, sourceKey: JSON.stringify([source.machine_name, source.agent, source.account, plan.model]), accountLabel, address, label: `${name} ${readings.join(", ")}` };
+    });
+  });
+  const balances = limits.flatMap(plan => plan.credits ?? []).filter(credit => credit.remaining != null).map(credit => ({
     provider: credit.provider, short: credit.remaining_short ?? creditAmount(credit, credit.remaining),
     label: `${providerName(credit.provider)}: ${credit.remaining_full ?? creditAmount(credit, credit.remaining)} remaining`,
   }));
@@ -155,8 +212,8 @@ export function UsageWidget({ view, open, period, allProjects, filter, narrow, t
   }, [view, open, period, allProjects, filter, place]);
   return <>
     <Button look="plain" className="us-pill" title="Plan usage and cost" aria-label={label} aria-expanded={open} onClick={toggle}><span className="us-track">
-      {plans.map(plan => <span className={`us-plan${plan.model ? " scoped" : ""}`} key={`${plan.agent}:${plan.account ?? ""}:${plan.model ?? ""}`} title={plan.label}>
-        {plan.model ?? <Mark agent={plan.agent} />}{plan.account && !plan.model && <small>{plan.account}</small>}
+      {plans.map(plan => <span className={`us-plan${plan.model ? " scoped" : ""}`} key={plan.sourceKey} title={plan.label}>
+        {plan.model ?? <Mark agent={plan.agent} />}{plan.accountLabel && !plan.model && <small className="us-account" title={plan.address ?? undefined}>{plan.accountLabel}</small>}
         <span className="us-readings">{plan.windows.map(window => {
           const used = windowUsed(window);
           return <span className="us-reading" key={window.minutes}>
@@ -173,7 +230,7 @@ export function UsageWidget({ view, open, period, allProjects, filter, narrow, t
       </>}
     </span></Button>
     {open && <div ref={dialog} className="us-pop" style={{ transform: place.shift ? `translateX(${place.shift}px)` : undefined, maxHeight: place.maxHeight || undefined }} role="dialog" aria-label="Plan usage and cost">
-      <PlanCards view={view} now={Date.now()} />
+      <PlanCards view={{ ...view, limits }} now={Date.now()} />
       {openPage
         ? <Button small className="us-visit" onClick={openPage}>Open usage</Button>
         : <><Period view={view} periodKey={period} allProjects={allProjects} filter={filter} narrow={narrow} pick={pick} more={more} />{showsDollars(shown) && <DollarNote />}</>}

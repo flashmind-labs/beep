@@ -185,6 +185,10 @@ async fn follow_parent(mut parent: watch::Receiver<Live>, orders: crate::actor::
 }
 
 impl Session {
+    pub(crate) fn root_pid(&self) -> Option<u32> {
+        watched::read(&self.live, |live| live.root_pid)
+    }
+
     /// The id the session goes by in links: the agent's own when it has one,
     /// which outlives a restart.
     pub(crate) fn link_name(&self) -> SessionId {
@@ -343,6 +347,7 @@ impl Session {
             process.args(flag.as_deref());
         }
         process.envs(&kind.env).envs(agent_env).current_dir(cwd);
+        let profile = super::profiles::configure(&mut process, &kind.name, account.as_ref(), true)?;
         if let Some(name) = cleared {
             process.env_remove(name);
         }
@@ -523,6 +528,7 @@ impl Session {
         let handed = kept.clone();
         let task = tokio::spawn(async move {
             let _session_files = (pi_files, omp_files);
+            let _profile = profile;
             actor
                 .run(agent, orders_rx, actor_processes, opening, handed)
                 .await;

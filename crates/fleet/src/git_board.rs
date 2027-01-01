@@ -13,6 +13,7 @@ use beep_projects::{
     git_items::{
         access::Repo,
         board::{Answer, Login, OpenedItems, ask, combine},
+        github,
         host::{Found, HostError},
     },
     issues::host_of_url,
@@ -264,6 +265,7 @@ impl Desk {
             .map(|opened| Login {
                 service: &opened.service,
                 secret: &opened.secret,
+                github: opened.github.as_ref(),
                 account: opened.github.as_ref().map(|github| github.login.as_str()),
             })
             .filter(|login| matches!(login.service, Service::GitHub | Service::Forgejo { .. }))
@@ -272,11 +274,19 @@ impl Desk {
         // The host each project is on, as the searches name it.
         let hosts: HashMap<String, String> = crate::records::projects(&self.mesh)
             .into_iter()
-            .map(|stored| {
-                let host = Repo::try_from(stored.record.url.as_str())
-                    .map(|repo| repo.host)
-                    .unwrap_or_default();
-                (stored.name, host)
+            .filter_map(|stored| {
+                let repo = Repo::try_from(stored.record.url.as_str()).ok();
+                if let Some(repo) = &repo
+                    && repo.host == github::HOST
+                    && logins.iter().any(|login| login.github.is_some())
+                    && !logins
+                        .iter()
+                        .filter_map(|login| login.github)
+                        .any(|login| login.allows_repo(&repo.name))
+                {
+                    return None;
+                }
+                Some((stored.name, repo.map(|repo| repo.host).unwrap_or_default()))
             })
             .collect();
         let mut names: Vec<String> = hosts.keys().cloned().collect();
@@ -285,7 +295,12 @@ impl Desk {
             .iter()
             .map(|login| {
                 let tail = last4(login.secret.expose_secret());
-                format!("{:?}/{tail}/{:?}", login.service, login.account)
+                format!(
+                    "{:?}/{tail}/{:?}/{:?}",
+                    login.service,
+                    login.account,
+                    login.github.and_then(|github| github.enabled_orgs.as_ref())
+                )
             })
             .chain(names.iter().map(|name| format!("project/{name}")))
             .collect();

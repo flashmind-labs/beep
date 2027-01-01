@@ -152,7 +152,8 @@ export function conversationState(row: AgentRow): string {
   switch (row.status) {
     case "asking": return "Needs you";
     case "idle": return "Ready";
-    case "waiting": return "Waiting";
+    case "waiting": return row.external && row.agent === "codex" ? "Ready" : "Waiting";
+    case "running": return row.external ? "Connected" : "Working";
     case "starting": return "Starting";
     case "ended": return "Ended";
     default: return "Working";

@@ -14,6 +14,7 @@ export interface PlanLimits {
   agent: string;
   /// The agent's named account; null for its default one.
   account: string | null;
+  email?: string | null;
   plan: string | null;
   machine_name: string;
   as_of: number;

@@ -6,7 +6,7 @@ import { HazeArt, SceneFloor } from "../../ui/painted-art.tsx";
 import { Icon } from "../../ui/icons.tsx";
 import { useBuildCapabilities } from "../../ui/tauri.ts";
 
-export type HomeTab = "overview" | "prs" | "issues" | "machines";
+export type HomeTab = "overview" | "projects" | "prs" | "issues" | "machines";
 
 interface HomeShellProps {
   machines: MachineCard[] | null;

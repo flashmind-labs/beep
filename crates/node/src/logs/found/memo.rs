@@ -171,6 +171,25 @@ impl<V: Clone> Memo<V> {
         self.read_with_stamps(database, stamps, |_| read())
     }
 
+    /// Reuse a decoded prefix while refreshing a changing SQLite transcript.
+    pub(crate) fn read_database_since<E>(
+        &self,
+        database: &Path,
+        read: impl FnOnce(Option<V>) -> Result<V, E>,
+    ) -> Result<V, E> {
+        let wal = wal_path(database);
+        let stamps = || vec![stamp_of(database), non_empty_stamp_of(&wal)];
+        self.one_reader(database, stamps, |stamps| {
+            let previous = lock(&self.kept).entries.remove(database);
+            let previous = previous.filter(|entry| {
+                matches!((entry.stamps[0], stamps[0]), (Some(old), Some(new)) if old.len <= new.len && old.modified <= new.modified)
+            });
+            let value = read(previous.map(|entry| entry.value))?;
+            self.keep(database.to_path_buf(), stamps, value.clone());
+            Ok(value)
+        })
+    }
+
     /// A value made from `files`, kept while none of them changes, appears
     /// or goes. The first must be there for it to be kept.
     fn read_files<E>(

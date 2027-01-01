@@ -214,6 +214,7 @@ commands! {
     settings::credentials::list_github_accounts(fleet) async,
     settings::credentials::remove_credential(fleet, id) async,
     settings::credentials::save_credential(fleet, credential) async,
+    settings::credentials::set_github_orgs(fleet, id, enabled) async,
     settings::credentials::set_default_github_account(fleet, id) async,
     settings::gh_sign_in::cancel_gh_sign_in(sign_in),
     settings::gh_sign_in::gh_sign_in(app, view, fleet, sign_in, on_code) async,
@@ -409,6 +410,14 @@ commands! {
     agents::accounts::codex_login_start(fleet, machine_id) async,
     agents::accounts::codex_login_state(fleet, machine_id, task) async,
     agents::accounts::codex_login_cancel(fleet, machine_id, task) async,
+    agents::accounts::agent_profile(agent, fleet, app, sign_in, name, logout) async,
+    agents::accounts::agent_profile_identity(agent, name) async,
+    #[cfg(target_os = "macos")]
+    agents::processes::native_thread(fleet, capabilities, machine_id, agent, session, prompt, choice, terminal) async,
+    #[cfg(target_os = "macos")]
+    agents::processes::native_history(app, fleet, capabilities, machine_id, before) async,
+    #[cfg(target_os = "macos")]
+    agents::processes::native_controls(fleet, capabilities, machine_id, agent, session) async,
     agents::accounts::claude_sign_in(app, fleet, sign_in, name) async,
     agents::accounts::cancel_claude_sign_in(sign_in) async,
     agents::artifacts::agent_preview_export(app, name, kind, data) async,

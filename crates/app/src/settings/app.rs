@@ -16,6 +16,7 @@ use url::Url;
 #[derive(Serialize)]
 pub struct Settings {
     name: String,
+    mesh_name: Option<String>,
     version: String,
     autostart: bool,
     /// Coding agents notify when they ask or finish a turn.
@@ -40,6 +41,7 @@ pub async fn settings(app: App, prefs: State<Prefs>, fleet: State<Arc<Fleet>>) -
 
     Settings {
         name,
+        mesh_name: fleet.mesh().map(|mesh| mesh.name_of(mesh.me())),
         version: facts.version.clone(),
         autostart: (facts.autostart)(),
         agent_notices: prefs.agent_notices(),

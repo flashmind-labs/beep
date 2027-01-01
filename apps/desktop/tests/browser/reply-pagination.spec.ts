@@ -286,3 +286,30 @@ test("Long h2 replies show a section list and open in Read mode with page keys, 
   await expect(body.getByRole("heading", { name: "River 4" })).toBeInViewport();
   await page.keyboard.press("Escape");
 });
+
+test("wide reply tables scroll to the last column inside the centered conversation", async ({ page }) => {
+  await page.setViewportSize({ width: 1540, height: 880 });
+  const session = { status: "idle", title: "Scorecard" };
+  const columns = Array.from({ length: 12 }, (_, i) => "Benchmark result " + i);
+  const html = "<table><thead><tr>" + columns.map(c => "<th>" + c + "</th>").join("") +
+    "</tr></thead><tbody><tr>" + columns.map(() => "<td>0.123</td>").join("") + "</tr></tbody></table>";
+  await openDesktop(page, false, { agent_view: { session, entries: [
+    { kind: "user", text: "Compare results" }, { kind: "agent", text: columns.join(" | "), html },
+  ] } });
+  await openExample(page, session);
+  const table = page.locator("#agbody .reply-body table");
+  await expect(table).toBeVisible();
+  for (const width of [1540, 840]) {
+    await page.setViewportSize({ width, height: 880 });
+    const bounds = await table.evaluate(el => {
+      const reply = el.closest(".dcoderen.agent");
+      if (!reply) throw new Error("Missing reply");
+      return [el.clientWidth, el.scrollWidth, reply.clientWidth];
+    });
+    expect(bounds[0]).toBeLessThanOrEqual(bounds[2]);
+    expect(bounds[1]).toBeGreaterThan(bounds[0]);
+    await table.hover();
+    await page.mouse.wheel(bounds[1], 0);
+    await expect(table.locator("th").last()).toBeInViewport({ ratio: 0.98 });
+  }
+});

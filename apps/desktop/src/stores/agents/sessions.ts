@@ -1,3 +1,5 @@
+import { supportsNativeSession } from "../../ui/platform.ts";
+import { createStore } from "zustand";
 import { invoke, listen } from "../../ui/tauri.ts";
 import { subscribeEach, topic } from "../../ui/mesh-events.ts";
 import { pushedList } from "../../ui/snapshot-state.ts";
@@ -126,4 +128,55 @@ export function loadSessions() {
     })
     .finally(() => { loading = null; });
   return loading;
+}
+
+// Per-machine history is separate from the live mirror. Browsing it never enrolls a folder in sync.
+interface HistoryCursor { last_activity: number; agent: string; id: string }
+interface MachineHistory { rows: AgentRow[]; loading: boolean; failed: boolean }
+export const nativeHistory = createStore<Map<string, MachineHistory>>(() => new Map());
+
+function historyRow(row: unknown): row is AgentRow {
+  return !!row && typeof row === "object"
+    && "machine_id" in row && typeof row.machine_id === "string"
+    && "machine_name" in row && typeof row.machine_name === "string"
+    && "agent" in row && typeof row.agent === "string" && "id" in row && typeof row.id === "string"
+    && "cwd" in row && typeof row.cwd === "string" && "external" in row && typeof row.external === "boolean"
+    && "title" in row && (row.title === null || typeof row.title === "string")
+    && "last_activity" in row && typeof row.last_activity === "number"
+    && "status" in row && typeof row.status === "string";
+}
+
+function historyCursor(next: unknown): next is HistoryCursor | null {
+  return next === null || (!!next && typeof next === "object" && "agent" in next && typeof next.agent === "string"
+    && "id" in next && typeof next.id === "string" && "last_activity" in next && typeof next.last_activity === "number");
+}
+
+export async function readNativeHistory(machineId: string, refresh = false) {
+  const last = nativeHistory.getState().get(machineId);
+  if (last && (!refresh || last.loading)) return;
+  const publish = (rows: AgentRow[], loading: boolean, failed = false) =>
+    nativeHistory.setState(state => new Map(state).set(machineId, { rows, loading, failed }), true);
+  publish(last?.rows ?? [], true);
+  const rows = new Map<string, AgentRow>();
+  let before: HistoryCursor | null = null;
+  const visited = new Set<string>();
+  try {
+    do {
+      const page: unknown = await invoke("native_history", { machineId, before });
+      if (!page || typeof page !== "object" || !("sessions" in page) || !Array.isArray(page.sessions)
+          || !("next" in page) || !historyCursor(page.next)) throw new Error("Invalid session history");
+      for (const row of page.sessions) {
+        if (historyRow(row) && row.machine_id === machineId && !row.assistant && row.cwd && supportsNativeSession(row.agent)) rows.set(sessionKey(row), row);
+      }
+      before = page.next;
+      if (before) {
+        const key = JSON.stringify(before);
+        if (visited.has(key)) throw new Error("Repeated history page");
+        visited.add(key);
+      }
+      if (!before || !last?.rows.length) publish([...rows.values()], !!before);
+    } while (before);
+  } catch {
+    publish(last?.rows.length ? last.rows : [...rows.values()], false, true);
+  }
 }

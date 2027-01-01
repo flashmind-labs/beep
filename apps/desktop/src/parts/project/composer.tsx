@@ -1,5 +1,5 @@
 import { flushSync } from "react-dom";
-import { keepProjectAccount, keepProjectPick, lastProjectPick, type ProjectPick, startAccount } from "../../stores/agents/agentmodels.ts";
+import { keepProjectAccount, keepProjectPick, lastProjectPick, type ProjectPick, projectAccount } from "../../stores/agents/agentmodels.ts";
 import { pickPopover } from "../session/pick-popover.ts";
 import { reopened, sessionVisible } from "../../stores/agents/closing.ts";
 import type { AgentButtonItem, AgentState, PickButton } from "../review/feedback-view.tsx";
@@ -153,7 +153,7 @@ function openStartMenu() {
     { label: "Agent and model", detail: agentLabel(agent), chevron: true, on: toggleBarPicker },
     ...(nextBarMachine(p.places, hosts, place.machine_id) ? [{ label: "Machine", detail: place.machine_name, chevron: true, on: () => openMachineMenu(at) }] : []),
     { label: "Work in", detail: checkoutNow(p.name), chevron: true, on: () => openFolderMenu(at) },
-    ...(names.length ? [{ label: "Account", detail: startAccount(names, p.name, agent) ?? "Default", chevron: true, on: () => openAccountMenu(at) }] : []),
+    ...(names.length || projectAccount(p.name, agent) ? [{ label: "Account", detail: projectAccount(p.name, agent) ?? "Default", chevron: true, on: () => openAccountMenu(at) }] : []),
     ...(more.length ? [{ kind: "separator" } as const, ...more] : []),
   ]);
 }
@@ -227,7 +227,7 @@ function openProjectPicker(e: MouseEvent) {
 function openAccountMenu(e: MenuAt) {
   const p = barProject(), agent = barAgent();
   if (!p || !agent) return;
-  const names = accountsOf(agent), picked = startAccount(names, p.name, agent);
+  const names = accountsOf(agent), picked = projectAccount(p.name, agent);
   const line = (name: string | null) => ({ kind: "toggle", label: name ?? "Default", checked: picked === name, on: () => { keepProjectAccount(p.name, agent, name); projectChanged.notify(); } }) as const;
   openMenu(e, "Account", [line(null), ...names.map(line)]);
 }
@@ -395,7 +395,7 @@ export function drawProjectComp(name: string) {
   if (agent && host && place && !pc.adding) {
     modelsOn(host.machine_id, agent, () => { if (barOn(name)) projectChanged.notify(); });
     // The button names what differs from a plain start on the project's only machine.
-    const where = [nextBarMachine(p.places, AG.hosts ?? [], place.machine_id) && place.machine_name, checkout !== "Current checkout" && checkout, startAccount(accountsOf(agent), name, agent)];
+    const where = [nextBarMachine(p.places, AG.hosts ?? [], place.machine_id) && place.machine_name, checkout !== "Current checkout" && checkout, projectAccount(name, agent)];
     const detail = pc.picked.model || pc.picked.effort ? pillDetail(modelLabel(knownModels(host.machine_id, agent), pc.picked.model), agent, pc.picked.effort) : agentLabel(agent);
     c.setHarness(<AgentPillContent agent={agent} detail={detail} where={where.filter(Boolean).join(" · ")} />);
   } else {
@@ -532,7 +532,7 @@ export async function startIssues(rows: readonly StartRow[], done: (started: Sta
       }
       const prompt = issuePrompt(entry);
       await loadAccountNames();
-      const account = startAccount(accountsOf(agent), entry.project ?? null, agent);
+      const account = projectAccount(entry.project ?? null, agent);
       const session = await invoke<Started>("agent_start", { machineId: machine_id, agent, cwd, prompt, model, effort, fast, checkout, images: [], account });
       recordStartedSession(session.session, prompt, [], { model, effort, fast });
       nameSession(session.session, task);
@@ -719,7 +719,7 @@ async function startSession(name: string, place: BarPlace, pick: Omit<ProjectPic
     : target ? { cwd: place.cwd, checkout: targetPlan(target) }
     : startPlace(checkout, place.cwd, baseFor(null, pc.branches.get(name)));
   await loadAccountNames();
-  const account = startAccount(accountsOf(pick.agent), name, pick.agent);
+  const account = projectAccount(name, pick.agent);
   const started = await invoke<Started>("agent_begin", { machineId: place.machine_id, agent: pick.agent, cwd: at.cwd, prompt, model, effort, fast, checkout: at.checkout, images, account });
   recordStartedSession(started.session, prompt, images, { model, effort, fast });
   keepMachine(name, place.machine_id);

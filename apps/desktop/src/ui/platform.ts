@@ -87,3 +87,5 @@ export function savedIn(path: string): string {
 export function revealLabel(): "Share" | "Show in Finder" {
   return onIos() ? "Share" : "Show in Finder";
 }
+
+export const supportsNativeSession = (agent: string) => ["claude", "codex", "agy"].includes(agent);

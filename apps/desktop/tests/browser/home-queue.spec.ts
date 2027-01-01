@@ -71,3 +71,28 @@ test("in a narrow window Review scrolls Home a card at a time, each to rest unde
   expect(await under()).toBeGreaterThan(0);
   expect(await under()).toBeLessThan(100);
 });
+
+test("dismiss an assigned issue from Needs you and restore it from Issues", async ({ page }) => {
+  const items = ["first", "second"].map(title => ({
+    host: "example.test", repo: `example/${title}`, number: 1, title, kind: "issue",
+    url: `https://example.test/example/${title}/issues/1`, updated_at: Date.now(),
+    authored: false, assigned: true, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [],
+  }));
+  await openDesktop(page, false, { center_home: { ...home, needs_you: [], running: [] }, git_items: { hosts: [{ error: null }], items }, agent_hosts: [] });
+  const queue = page.locator("#sec-needs");
+  for (const item of items) {
+    await queue.locator(".cc-line").filter({ hasText: item.title }).hover();
+    await queue.getByRole("button", { name: `Dismiss #1 ${item.title} from Needs you` }).click();
+    await expect(queue.locator(".cc-line").filter({ hasText: item.title })).toHaveCount(0);
+  }
+  await expect(queue).toHaveCount(0);
+  await page.reload();
+  await page.getByRole("tab", { name: /^Issues/ }).click();
+  const first = page.locator("#sec-issues .it").filter({ hasText: "first" });
+  await expect(first).toContainText("assigned");
+  await first.getByRole("button", { name: "Restore #1 to Needs you" }).click();
+  await page.getByRole("tab", { name: "Board" }).click();
+  await expect(queue).toContainText("first");
+  await expect(queue).not.toContainText("second");
+  expect(await calls(page, "open_url")).toEqual([]);
+});

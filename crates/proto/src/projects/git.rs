@@ -19,6 +19,9 @@ wire_structs! {
         pub created_at: SystemTime,
         /// The server can no longer open it; the user has to enter it again.
         pub unreadable: bool,
+        /// None preserves unrestricted routing for existing accounts.
+        #[serde(default)]
+        pub enabled_orgs: Option<Vec<String>>,
     }
 
     /// Open pull requests and issues found on the git hosts.

@@ -908,6 +908,8 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 .us-mk { display: inline-grid; place-items: center; flex: none; width: 14px; height: 14px; color: var(--fg) }
 .us-mk svg { width: 14px; height: 14px }
 .us-pill b.warn { color: var(--warn) }
+.us-card h5 > :first-child { min-width: 0 }
+.us-card .us-email { display: block; margin-top: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 400 11.5px var(--body); color: var(--dim) }
 .us-pop h5 .us-mk { display: inline-grid; margin-right: 6px; vertical-align: -2px }
 .us-pop { grid-template-columns: minmax(0, 1fr); position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; width: 460px; max-width: calc(100vw - 16px); box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: var(--radius); background: var(--deep); box-shadow: 0 18px 50px color-mix(in srgb, var(--shade) 50%, transparent); padding: 10px; display: grid; gap: 8px; font-size: 12.5px; color: var(--fg); cursor: default; transform-origin: top right }
 .us-pop > *, .pj-actions { min-width: 0 }

@@ -173,7 +173,11 @@ async fn forge_row(
             base: &target.base,
             login: target.login,
         };
-        new_repo::owners(&caller, &forge).await
+        let mut owners = new_repo::owners(&caller, &forge).await?;
+        if let Some(login) = &opened.github {
+            owners.retain(|owner| login.allows(owner));
+        }
+        Ok::<_, HostError>(owners)
     }))
     .await;
     let mut owners: Vec<String> = Vec::new();

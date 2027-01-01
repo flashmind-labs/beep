@@ -1,5 +1,7 @@
+import { transferSpeed, type Transfer } from "../../stores/agentpane/files-state.ts";
+import type { PendingFile } from "../../stores/agents/start-files.ts";
 import { useDialogRef } from "../../ui/parts.tsx";
-import { createRef, Fragment, isValidElement, useLayoutEffect, useRef, useState, useEffect, lazy, Suspense, type MouseEvent, type ReactElement, type ReactNode } from "react";
+import { createRef, Fragment, isValidElement, useLayoutEffect, useRef, useState, useEffect, useMemo, lazy, Suspense, type MouseEvent, type ReactElement, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createStore, useStore } from "zustand";
 import { closeMove } from "./move.ts";
@@ -333,4 +335,17 @@ export function ImagePreview({ images, index, listed }: { images: Preview[]; ind
   return listed
     ? <button type="button" className="preview" data-att-preview={index} aria-label={`Preview ${name}`} title="Expand image" onClick={open}><img src={url} alt="" /><span className="nm">{name}</span></button>
     : <button type="button" className="preview" aria-label={`Preview ${name}`} onClick={open}><img src={url} alt="" loading="lazy" /><span className="nm">{name}</span></button>;
+}
+
+/// " · 4.2 MB/s" after a slow transfer's percentage, or nothing.
+export const speedNote = (transfer: Transfer) => {
+  const speed = transferSpeed(transfer);
+  return speed ? ` · ${speed}` : "";
+};
+
+export function LocalFile({ entry: { file, at, path, done, error, started } }: { entry: PendingFile }) {
+  const url = useMemo(() => file.type.startsWith("image/") ? URL.createObjectURL(file) : null, [file]);
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  const uploading = at && !path && !error;
+  return <>{uploading && <Spinner />}{url ? <ImagePreview images={[{ url, name: file.name, full: null }]} index={0} listed={false} /> : <span className="nm">{file.name || "file"}</span>}{uploading && <small>{file.size ? Math.round(done / file.size * 100) : 0}%{speedNote({ started, done, size: file.size })}</small>}</>;
 }

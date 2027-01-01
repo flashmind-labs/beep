@@ -117,6 +117,7 @@ body.cbody.mb-home.mobile
           div.cc-tabbar
             div.cc-tabs [role="tablist"]
               button [aria-selected="true" role="tab" type="button"] "Board"
+              button [aria-selected="false" role="tab" type="button"] "Projects"
               button [aria-selected="false" role="tab" type="button"] "PRs"
               button [aria-selected="false" role="tab" type="button"] "Issues"
               button [aria-selected="false" role="tab" type="button"] "Machines"
@@ -243,7 +244,6 @@ body.cbody.mb-home.mobile
               button [aria-selected="true" data-tab="accounts" role="tab" type="button"] "Accounts"
               button [aria-selected="false" data-tab="config" role="tab" type="button"] "Configuration"
             div#set-agents
-              div.dlead "How your coding agents sign in across your machines."
               div.dbox
                 div.dline
                   span.cc-ag.claude.mark

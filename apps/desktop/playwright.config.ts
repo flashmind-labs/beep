@@ -25,6 +25,6 @@ export default defineConfig({
       use: { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/145.0.0.0 Safari/537.36" },
     },
     // Input and selection in WebKit, the engine of the app on macOS, iOS and Linux.
-    { name: "WebKit", testMatch: /(?:agentpicker-react|cursor-skin|file-editor|sheet-editor|image-attachments|attach-draw|terminal|selection-feedback|device-react|compose-pills|zoom-focus-chat|web-preview|web-back|web-real)\.spec\.ts/, use: { browserName: "webkit" } },
+    { name: "WebKit", testMatch: /(?:reply-pagination|agentpicker-react|cursor-skin|file-editor|sheet-editor|image-attachments|attach-draw|terminal|selection-feedback|device-react|compose-pills|zoom-focus-chat|web-preview|web-back|web-real)\.spec\.ts/, use: { browserName: "webkit" } },
   ],
 });

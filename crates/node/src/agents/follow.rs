@@ -46,11 +46,9 @@ const CACHED_BYTES: usize = 8 * 1024 * 1024;
 static WINDOWS: LazyLock<Mutex<Windows>> = LazyLock::new(Mutex::default);
 
 const WRITE_WAIT: Duration = Duration::from_secs(15);
-/// How long a follow gathers changes before reading again: briefly for a
-/// session Beep runs, longer for one read from its transcript file, and
+/// How long a follow gathers changes before reading again: briefly on screen and
 /// slower when the client reports the session is off screen or hidden.
 const COALESCE_LIVE: Duration = Duration::from_millis(40);
-const COALESCE_FILE: Duration = Duration::from_millis(200);
 const COALESCE_BACKGROUND: Duration = Duration::from_secs(1);
 
 mod fields;
@@ -371,10 +369,8 @@ async fn follow(
         let shown_now = watched::read_and_update(&mut shown_rx, |shown| *shown);
         let coalesce = if !shown_now {
             COALESCE_BACKGROUND
-        } else if live.is_some() {
-            COALESCE_LIVE
         } else {
-            COALESCE_FILE
+            COALESCE_LIVE
         };
         let wait = sleep(coalesce);
 

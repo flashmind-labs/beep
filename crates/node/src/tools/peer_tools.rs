@@ -109,6 +109,16 @@ pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
         }
     }
 
+    if request.tool == Tool::ProjectChat {
+        if caller.is_companion() || caller.commands_off.is_some() || caller.from.is_none() {
+            return fail("Project chat requires a paired code host.");
+        }
+        return match &caller.agents {
+            Some(agents) => super::project_chat::answer(agents, &request.args).await,
+            None => fail("No agents on this machine."),
+        };
+    }
+
     if request.tool == Tool::HarnessInfo {
         return match &caller.agents {
             Some(agents) => super::harness::answer(agents, &request).await,

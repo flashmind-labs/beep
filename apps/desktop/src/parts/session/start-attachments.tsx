@@ -1,8 +1,6 @@
-import { useEffect, useMemo } from "react";
 import { fileBase64, type PastedFiles } from "../../stores/chat/pics.ts";
 import { draftText } from "./compose.tsx";
-import { AttachmentBatch, ImagePreview, RemoveChip } from "./composer-ui.tsx";
-import { speedNote } from "./attachments-view.tsx";
+import { AttachmentBatch, LocalFile, ImagePreview, RemoveChip } from "./composer-ui.tsx";
 import { bindPromptStash } from "./stash.tsx";
 import { stashFile } from "../../stores/chat/stash-state.ts";
 import type { Attached } from "../../stores/agents/agentqueue.ts";
@@ -10,7 +8,7 @@ import { attachPreview, previewsOf } from "./images.tsx";
 import { FilePicker } from "./file-picker.tsx";
 import type { StartComposer } from "./start-composer.tsx";
 import { StartFiles, type PendingFile } from "../../stores/agents/start-files.ts";
-import { ProgressBar, Spinner } from "../../ui/kit.tsx";
+import { ProgressBar } from "../../ui/kit.tsx";
 import type { Reveal } from "../../stores/agents/mentions.ts";
 import { stillImages } from "./upload-reveal.ts";
 import { UploadTile } from "./upload-tile.tsx";
@@ -28,13 +26,6 @@ function StartAttachmentChips({ images, files, reveals, progress, remove, landed
     })}</div>}
     <AttachmentBatch count={images.length + files.filter(({ file }) => loose(file)).length}>{images.map((image, i) => <span className="att" key={identity(image)}><ImagePreview images={previewsOf(images)} index={i} listed /><RemoveChip name={image.name} data="data-startimage" index={i} remove={() => remove("image", i)} /></span>)}
     {files.map((entry, i) => loose(entry.file) && <span className="att" key={identity(entry)} title={entry.error ?? undefined}><LocalFile entry={entry} /><RemoveChip name={entry.file.name || "file"} data="data-startfile" index={i} remove={() => remove("file", i)} /></span>)}</AttachmentBatch></>;
-}
-
-function LocalFile({ entry: { file, at, path, done, error, started } }: { entry: PendingFile }) {
-  const url = useMemo(() => file.type.startsWith("image/") ? URL.createObjectURL(file) : null, [file]);
-  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
-  const uploading = at && !path && !error;
-  return <>{uploading && <Spinner />}{url ? <ImagePreview images={[{ url, name: file.name, full: null }]} index={0} listed={false} /> : <span className="nm">{file.name || "file"}</span>}{uploading && <small>{file.size ? Math.round(done / file.size * 100) : 0}%{speedNote({ started, done, size: file.size })}</small>}</>;
 }
 
 /// What was attached to a composer now showing something else. Its files upload again when sent.

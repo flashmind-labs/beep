@@ -15,6 +15,8 @@ use tokio::sync::mpsc;
 pub(crate) fn start(handle: &AppHandle) -> anyhow::Result<App> {
     let paths = handle.path();
     let data = paths.app_data_dir().context("finding the data folder")?;
+    #[cfg(target_os = "macos")]
+    beep_node::agents::profiles::init(&data, &handle.config().identifier)?;
     // A phone, or a Linux with no user folders set up, may have no home.
     let home = paths.home_dir().unwrap_or_else(|_| data.clone());
     let dirs = Dirs {

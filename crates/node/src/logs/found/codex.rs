@@ -11,7 +11,7 @@ use crate::logs::window::{MAX_HEAD, content_text, head_lines, tail_lines};
 use beep_proto::SessionId;
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     path::{Path, PathBuf},
     sync::Arc,
@@ -55,12 +55,39 @@ pub(crate) fn archived(root: &Path, memos: &Memos) -> Vec<Seen> {
 fn sessions_in(root: &Path, memos: &Memos, folder: &str, depth: usize) -> Vec<Seen> {
     let index = root.join("session_index.jsonl");
     let names = memos.names.get(&index, || Arc::new(titles(&index)));
+    // Multiple rollout segments can share a thread id. Keep the newest before
+    // pagination, file ownership checks or insertion into id-keyed maps.
+    let mut threads = HashSet::new();
     header_sessions(&root.join(folder), depth, &is_rollout, &memos.heads, header)
+        .filter(|seen| threads.insert(seen.id.clone()))
         .map(|mut seen| {
             seen.title = names.get(&seen.id).cloned();
             seen
         })
         .collect()
+}
+
+/// Only use explicit turn events. A loaded app-server thread can stay open for days.
+pub(crate) fn working(path: &Path) -> Option<bool> {
+    let mut working = None;
+    for line in tail_lines(path, 256 * 1024).ok()? {
+        if !line.contains("event_msg") || !(line.contains("task_") || line.contains("turn_")) {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if event["type"] == "event_msg" {
+            match event["payload"]["type"].as_str() {
+                Some("task_started" | "turn_started") => working = Some(true),
+                Some("task_complete" | "turn_completed" | "turn_aborted" | "task_failed") => {
+                    working = Some(false)
+                }
+                _ => {}
+            }
+        }
+    }
+    working
 }
 
 /// The session a rollout's first line (`session_meta`) names; `None` for a

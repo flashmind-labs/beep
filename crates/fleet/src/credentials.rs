@@ -152,7 +152,26 @@ impl Desk {
                     Some(GitHubLogin {
                         login: name.to_owned(),
                         orgs: Vec::new(),
+                        enabled_orgs: None,
                         default: secret.name == GITHUB_ENV_VAR,
+                    }),
+                ),
+                (
+                    GITHUB,
+                    Value::ScopedGitHub {
+                        token,
+                        orgs,
+                        enabled,
+                        default,
+                    },
+                ) => (
+                    Service::GitHub,
+                    text(token),
+                    Some(GitHubLogin {
+                        login: name.to_owned(),
+                        orgs: orgs.clone(),
+                        enabled_orgs: Some(enabled.clone()),
+                        default: *default,
                     }),
                 ),
                 (FORGEJO, Value::Forgejo(login)) => {
@@ -190,7 +209,9 @@ impl Desk {
             };
             let mut owners = orgs.remove(&saved.id).unwrap_or_default();
             owners.retain(|owner| !owner.eq_ignore_ascii_case(&login.login));
-            login.orgs = owners;
+            if login.enabled_orgs.is_none() {
+                login.orgs = owners;
+            }
         }
 
         out.sort_by_key(|saved| (saved.service != Service::GitHub, saved.saved_ms));
@@ -222,6 +243,7 @@ impl Desk {
                     id: saved.id,
                     login: login.login,
                     orgs: login.orgs,
+                    enabled_orgs: login.enabled_orgs,
                     default: login.default,
                     last4: last4(saved.secret.expose_secret()),
                     created_at: time(saved.saved_ms),
@@ -340,6 +362,7 @@ impl Desk {
         let orgs = checker.github_orgs(secret).await;
         let _write = WRITES.lock().await;
         let id = make_id(GITHUB, now_ms(), &login);
+        let mut enabled_orgs = None;
         // The same login saved again replaces its account.
         let mut kept: Vec<(String, SecretString, GitHubLogin)> = Vec::new();
 
@@ -349,6 +372,10 @@ impl Desk {
             };
 
             if account.login.eq_ignore_ascii_case(&login) {
+                enabled_orgs = account.enabled_orgs.map(|mut enabled| {
+                    enabled.retain(|org| orgs.iter().any(|name| name.eq_ignore_ascii_case(org)));
+                    enabled
+                });
                 continue;
             }
 
@@ -362,6 +389,7 @@ impl Desk {
             GitHubLogin {
                 login,
                 orgs,
+                enabled_orgs,
                 default: true,
             },
         ));
@@ -372,6 +400,30 @@ impl Desk {
             .ok_or(FleetError::NotFound)?;
 
         Ok(())
+    }
+
+    /// An empty selection keeps only the personal login. None restores unrestricted use.
+    pub async fn set_github_orgs(&self, id: &str, enabled: Option<Vec<String>>) -> Result<()> {
+        let _write = WRITES.lock().await;
+        let mut accounts: Vec<_> = self
+            .saved()
+            .into_iter()
+            .filter_map(|saved| Some((saved.id, saved.secret, saved.github?)))
+            .collect();
+        let (_, _, account) = accounts
+            .iter_mut()
+            .find(|(key, _, _)| key == id)
+            .ok_or(FleetError::NotFound)?;
+
+        if let Some(names) = &enabled
+            && names.iter().any(|name| !account.orgs.contains(name))
+        {
+            return Err(FleetError::refused(
+                "Unknown GitHub organization. Reopen Settings and try again.",
+            ));
+        }
+        account.enabled_orgs = enabled;
+        self.write_github(accounts).await
     }
 
     /// Makes the account `id` the one machines get as `GH_TOKEN`.
@@ -411,6 +463,18 @@ impl Desk {
         let mut wanted: BTreeMap<String, Value> = BTreeMap::new();
 
         for (id, secret, login) in &accounts {
+            if let Some(enabled) = &login.enabled_orgs {
+                wanted.insert(
+                    id.clone(),
+                    Value::ScopedGitHub {
+                        token: SecretText::new(secret.expose_secret()),
+                        orgs: login.orgs.clone(),
+                        enabled: enabled.clone(),
+                        default: login.default,
+                    },
+                );
+                continue;
+            }
             let name = match login.default {
                 true => Some(GITHUB_ENV_VAR.to_owned()),
                 false => github_owner_var(&login.login),
@@ -423,7 +487,9 @@ impl Desk {
         let mut owners: Vec<&str> = Vec::new();
 
         for (_, _, login) in &accounts {
-            for owner in std::iter::once(&login.login).chain(&login.orgs) {
+            for owner in std::iter::once(&login.login)
+                .chain(login.enabled_orgs.as_ref().unwrap_or(&login.orgs))
+            {
                 if !owners.iter().any(|seen| seen.eq_ignore_ascii_case(owner)) {
                     owners.push(owner);
                 }
@@ -439,7 +505,7 @@ impl Desk {
             };
             let (id, secret, login) = &accounts[at];
             // The account's own login is its main key; an org it serves is an owner key.
-            if login.login.eq_ignore_ascii_case(owner) {
+            if login.enabled_orgs.is_none() && login.login.eq_ignore_ascii_case(owner) {
                 continue;
             }
 

@@ -16,6 +16,7 @@ export const LANES: readonly { lane: Lane; title: string }[] = [
 export function laneOf(status: string): Lane {
   switch (status) {
     case "asking": return "needs";
+    case "waiting":
     case "idle": return "review";
     case "ended": return "done";
     default: return "working";
@@ -23,13 +24,12 @@ export function laneOf(status: string): Lane {
 }
 
 /// How long ago an idle session's turn finished, as Home's review groups its list.
-/// `folded` stretches start collapsed.
 export const STRETCHES = [
-  { stretch: "hour", title: "Last hour", folded: false },
-  { stretch: "today", title: "Today", folded: false },
-  { stretch: "yesterday", title: "Yesterday", folded: false },
-  { stretch: "week", title: "Last week", folded: true },
-  { stretch: "older", title: "Older", folded: true },
+  { stretch: "hour", title: "Last hour" },
+  { stretch: "today", title: "Today" },
+  { stretch: "yesterday", title: "Yesterday" },
+  { stretch: "week", title: "Last week" },
+  { stretch: "older", title: "Older" },
 ] as const;
 export type Stretch = typeof STRETCHES[number]["stretch"];
 

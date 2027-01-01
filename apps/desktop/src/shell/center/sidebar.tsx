@@ -26,6 +26,7 @@ import type { MachineCard } from "../../parts/machines/machine-state.ts";
 import { type ReactNode } from "react";
 import { placeWindowParts } from "../../parts/center/window-root.tsx";
 import { type Rail, railProject, setRail, shell, sideHidden } from "../../parts/center/window-shell.tsx";
+import { ProjectLibrary, librarySidebar } from "../../screens/project/library.tsx";
 import { sessionsRead } from "../../stores/agents/sessions.ts";
 import { SidebarShell, SidebarItem, SidebarGroup as SidebarGroupView, type SideFooter, type SideLink } from "./sidebar-shell.tsx";
 import { SidebarProjectRow } from "./sidebar-rows.tsx";
@@ -35,7 +36,7 @@ import { useBuildCapabilities, hostName, ownsKeys } from "../../ui/tauri.ts";
 import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
 import { linkLabel, unlinkedServer } from "../../screens/machines/jointicket.tsx";
 import { SidebarMachine } from "../../screens/machines/sidebar-machine-view.tsx";
-import { jump } from "../../screens/center/home.tsx";
+import { jump, openHomeTab } from "../../screens/center/home.tsx";
 import { thisMacRow, type MacRow } from "../../parts/machines/machine-state.ts";
 import { placeOf } from "../../stores/agents/place.ts";
 import { newChatTarget } from "../../stores/project/agent.ts";
@@ -153,7 +154,8 @@ export function drawSide() {
   ];
   const terms = allTerms.list(ALL);
   if (home?.machines && terms) links.push({ svg: IC.term, label: "Terminals", count: terms.length, current: location === "terminals", open: () => go("terminals") });
-  if (home?.machines && !onPhone() && !isMobile()) links.push({ svg: IC.timeline, label: "Timeline", count: 0, current: location === "timeline", open: () => go("timeline") });
+  if (home?.machines && !onPhone() && !isMobile()) links.push({ svg: IC.timeline, label: "Timeline", count: 0, current: location === "timeline", open: () => go("timeline") },
+    { svg: IC.chat, label: "Communication", count: 0, current: location === "communication", open: () => go("communication") });
   if (!onPhone() && !isMobile()) {
     for (const view of pluginsStore.getState().views) {
       if (view.shortcut !== "home") continue;
@@ -164,6 +166,11 @@ export function drawSide() {
   const side: ReactNode[] = [];
 
   for (const [name, g] of [...groups].sort((a, b) => a[1].order - b[1].order)) {
+    if ((name === "projects" || name === "pinned") && librarySidebar.getState() && home?.machines && !isMobile() && !onPhone()) {
+      if (name === "projects") side.push(<ProjectLibrary key="projects" machines={home.machines}
+        sidebar={{ selected: openKey(), open: () => { if (go("home")) openHomeTab("projects"); } }} />);
+      continue;
+    }
     const items = g.load();
     if (items != null) side.push(<SidebarGroupView key={name} name={name} group={{ title: "", ...g, items }} />);
   }
@@ -214,6 +221,7 @@ registerSidebarGroup("views", {
 
 /// The project headings folded in the sidebar, kept between launches. Only
 /// the main window has a sidebar.
+librarySidebar.subscribe(() => drawSide());
 const FOLDED_KEY = "beep.sideFolded";
 let folded = parseFolded(getItem(FOLDED_KEY));
 onStorageChange(key => {

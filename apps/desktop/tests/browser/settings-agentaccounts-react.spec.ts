@@ -93,20 +93,22 @@ test("Claude signs in on the selected machine and refreshes its account", async 
 test("a named account is added beside the default one", async ({ page }) => {
   await openDesktop(page, false, {
     settings: { name: "build-box", version: "0.1", autostart: false, agent_notices: false },
-    agent_accounts: { claude: null, codex_key: null, machines: [], named: [] },
+    agent_profile_identity: {email:"a-very-long-subscription-address-that-needs-to-fit-next-to-the-account-actions@example.test",plan:"max_20x",active_until:"2028-02-08T12:00:00Z",login_expires:"2027-01-28T12:00:00Z"},
+    agent_accounts: { claude: null, codex_key: null, machines: [], native_profiles: true, named: [{agent: "claude", name: "Personal", token: null}] },
     list_machines: [], list_credentials: [], list_github_accounts: [],
   });
   await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Agents", exact: true }).click();
-  const claude = settings.locator(".dbox").filter({ has: page.locator("b.dtitle", { hasText: /^Claude Code$/ }) });
+  const claude = settings.locator(".profile-group").filter({ has: page.locator("b.dtitle", { hasText: /^Claude Code$/ }) });
   await claude.getByRole("button", { name: "Add account" }).click();
   await expect(claude.locator("#agNamedSign")).toBeVisible();
   await expect(claude.getByRole("textbox", { name: "Claude Code token" })).toHaveCount(0);
   await claude.locator("#agNamedPaste").click();
   await expect(claude.getByRole("textbox", { name: "Claude Code token" })).toBeVisible();
-  const codex = settings.locator(".dbox").filter({ has: page.locator("b.dtitle", { hasText: /^Codex$/ }) });
+  const codex = settings.locator(".profile-group").filter({ has: page.locator("b.dtitle", { hasText: /^Codex$/ }) });
   await codex.getByRole("button", { name: "Add account" }).click();
+  await codex.locator("#agNamedPaste").click();
   await settings.getByRole("textbox", { name: "Account name" }).fill("default");
   await settings.getByRole("textbox", { name: "Codex access token" }).fill("example-token");
   await settings.locator("#agNamedSave").click();
@@ -114,6 +116,25 @@ test("a named account is added beside the default one", async ({ page }) => {
   await settings.getByRole("textbox", { name: "Account name" }).fill(" Work ");
   await settings.locator("#agNamedSave").click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "save_agent_token").map(call => call.args))).toEqual([{ agentSlug: "codex", name: "Work", secret: "example-token" }]);
+
+  const agy = settings.locator(".profile-group").filter({ has: page.locator("b.dtitle", { hasText: /^Antigravity$/ }) });
+  const email = agy.locator(".profile-who .acct").first();
+  await expect(email).toHaveCSS("font-size", "12px");
+  await expect(email).toHaveCSS("text-overflow", "ellipsis");
+  await expect(claude.locator(".profile-plan").first()).toHaveText("Max 20×");
+  await expect(claude.locator(".profile-date").first()).toHaveText("Date unavailable");
+  await expect(settings.locator(".profile-group").filter({has:page.locator("b.dtitle", {hasText:/^Codex$/})}).locator(".profile-date").first()).toContainText(/Active until.*2028/);
+  await expect(agy.locator(".profile-date")).toHaveText("Date unavailable");
+  await agy.getByRole("button", { name: "Add account" }).click();
+  await agy.getByRole("textbox", { name: "Account name" }).fill(" Work ");
+  await agy.locator("#agNamedSign").click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_profile").map(call => call.args))).toEqual([{ agent: "agy", name: "Work", logout: false }]);
+  await agy.getByRole("button", {name: /^Options for/}).click();
+  await page.getByText("Edit subscription details", { exact: true }).click();
+  await agy.getByRole("radio", {name:"Cancels", exact:true}).click();
+  await agy.getByLabel("Billing date", {exact:true}).fill("2099-08-14");
+  await agy.getByRole("button", {name:"Save", exact:true}).click();
+  await expect(agy.locator(".profile-date")).toContainText(/Cancels.*2099.*Checked/);
 });
 
 test("a Codex sign-in is asked about only once its task has ended, from the processes update", async ({ page }) => {
