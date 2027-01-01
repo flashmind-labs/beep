@@ -181,14 +181,14 @@ export function agentsLayout(root: FamilyRoot, members: readonly AgentSession[],
   return { lanes, messages, start, end };
 }
 
-export type AgentRow = { kind: "lane"; lane: number } | { kind: "fold"; count: number };
+export type AgentsRow = { kind: "lane"; lane: number } | { kind: "fold"; count: number };
 
 /// The timeline's rows: the lead and every lane with turns, then the others
 /// folded into one row, listed after it when `open`.
-export function agentRows(lanes: readonly AgentLane[], open: boolean): AgentRow[] {
+export function agentRows(lanes: readonly AgentLane[], open: boolean): AgentsRow[] {
   const empty = lanes.flatMap((lane, i) => i > 0 && lane.spans.length === 0 ? [i] : []);
   const folds = empty.length > 1;
-  const shown: AgentRow[] = lanes.flatMap((_, i) => folds && empty.includes(i) ? [] : [{ kind: "lane", lane: i }]);
+  const shown: AgentsRow[] = lanes.flatMap((_, i) => folds && empty.includes(i) ? [] : [{ kind: "lane", lane: i }]);
   if (!folds) return shown;
 
   return [...shown, { kind: "fold", count: empty.length }, ...(open ? empty.map(lane => ({ kind: "lane" as const, lane })) : [])];

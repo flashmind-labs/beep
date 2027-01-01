@@ -4,7 +4,7 @@ import { sendOnce } from "../../stores/agents/agentsend.ts";
 import { AG, AGENT_ACTIVE } from "../../stores/agents/agents-state.ts";
 import { openOf } from "../../stores/agents/conversation-state.ts";
 import { familyStore, refreshFamily, showsAgents, type Family } from "../../stores/agents/family.ts";
-import { agentRows, agentsLayout, type AgentLane, type AgentRow, type AgentsLayout, type AgentMessage } from "../../stores/agents/family-state.ts";
+import { agentRows, agentsLayout, type AgentLane, type AgentsRow, type AgentsLayout, type AgentMessage } from "../../stores/agents/family-state.ts";
 import { buildAxis, fitAxis, ROW_HEIGHT, type TimelineTurn } from "../../stores/timeline/timeline-state.ts";
 import { Segmented } from "../../ui/aria-kit.tsx";
 import { tokenCount } from "../../ui/format.ts";
@@ -73,7 +73,7 @@ function AgentsView({ family }: { family: Family }) {
       family.turns.length ? elapsed(agents.end - agents.start) : null, family.more ? "older turns not shown" : null,
     ].filter(Boolean).join(" · ")}</div>
     {family.turns.length === 0 ? <EmptyPanel text="Turns older than 30 days are not kept." /> : <>
-      <AgentsTimeline agents={agents} turns={family.turns} answeredAt={family.answeredAt} picked={shown?.key ?? null} pickMessage={pickMessage} pickLane={pickLane} />
+      <AgentsTimeline agents={agents} turns={family.turns} picked={shown?.key ?? null} pickMessage={pickMessage} pickLane={pickLane} />
       <div className="agmap-legend"><span className="edit">edit</span><span className="run">run</span><span className="read">read</span><span className="message">message</span><span>dashed = waiting, no tokens</span></div>
       <div className="agmap-below">
         <div className="agmap-list">{agents.messages.map(message => <Button look="plain" key={message.key} className="agmap-msg" aria-pressed={shown?.key === message.key} onClick={() => pickMessage(message)}>
@@ -110,27 +110,26 @@ function LaneDetail({ lane, open }: { lane: AgentLane; open: boolean }) {
 interface AgentsTimelineProps {
   agents: AgentsLayout;
   turns: readonly TimelineTurn[];
-  answeredAt: number;
   picked: string | null;
   pickMessage(message: AgentMessage): void;
   pickLane(lane: AgentLane): void;
 }
 
 /// The family on the Timeline's canvas: a row per agent, and an arc per message between two.
-function AgentsTimeline({ agents, turns, answeredAt, picked, pickMessage, pickLane }: AgentsTimelineProps) {
+function AgentsTimeline({ agents, turns, picked, pickMessage, pickLane }: AgentsTimelineProps) {
   /// Pixels per minute; null shows everything.
   const [chosen, setChosen] = useState<number | null>(null);
   const [width, setWidth] = useState(720);
   const [unfolded, setUnfolded] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
-  const fit = useMemo(() => fitAxis(turns, answeredAt, width, AXIS), [turns, answeredAt, width]);
+  const fit = useMemo(() => fitAxis(turns, agents.end, width, AXIS), [turns, agents.end, width]);
   const max = Math.max(MAX_PX_PER_MIN, fit.pxPerMin * MIN_ZOOM_RANGE);
   const pxPerMin = chosen === null ? fit.pxPerMin : Math.min(max, Math.max(fit.pxPerMin, chosen));
-  const axis = useMemo(() => buildAxis(turns, pxPerMin, answeredAt, answeredAt * 1000, {
+  const axis = useMemo(() => buildAxis(turns, pxPerMin, agents.end, agents.end * 1000, {
     ...AXIS, gapWidth: fit.gapWidth, minBandWidth: fit.minBandWidth, minWidth: width, minTickSpacing: 64,
     origin: agents.start, tickLabel: sec => elapsed(Math.round(sec - agents.start)),
-  }), [turns, pxPerMin, answeredAt, fit, width, agents.start]);
+  }), [turns, pxPerMin, fit, width, agents.start, agents.end]);
 
   const rows = agentRows(agents.lanes, unfolded);
   const height = rows.length * ROW_HEIGHT;
@@ -141,7 +140,7 @@ function AgentsTimeline({ agents, turns, answeredAt, picked, pickMessage, pickLa
     return row * ROW_HEIGHT + ROW_HEIGHT / 2;
   };
 
-  const label = (row: AgentRow) => {
+  const label = (row: AgentsRow) => {
     if (row.kind === "fold") {
       return <button key="fold" type="button" className="htl-srow agfold" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>
         {row.count} agents with no recorded turns
@@ -155,7 +154,7 @@ function AgentsTimeline({ agents, turns, answeredAt, picked, pickMessage, pickLa
     </button>;
   };
 
-  const track = (row: AgentRow) => {
+  const track = (row: AgentsRow) => {
     if (row.kind === "fold") return <div key="fold" className="htl-track" />;
 
     const lane = agents.lanes[row.lane];

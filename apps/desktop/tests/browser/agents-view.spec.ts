@@ -28,6 +28,8 @@ const family = {
 };
 
 test("the Agents view shows a lane per agent, their messages in order, and sends to one", async ({ page }) => {
+  // Minutes after the last turn: the axis ends at the work, not at now.
+  await page.clock.setFixedTime((8_300 + 20 * 60) * 1000);
   const view = { session: lead, plan: [], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 2, usage: null, entries: [{ kind: "user", text: "Build the CSV importer, with a tester" }] };
   await openDesktop(page, false, { agent_family: family, agent_view: view, agent_views: { [lead.id]: view } });
   await page.evaluate(agent => window.__navigation.open({ agent }), lead);
@@ -56,6 +58,9 @@ test("the Agents view shows a lane per agent, their messages in order, and sends
 
   const timeline = agents.getByRole("group", { name: "Agent timeline" });
   await expect(timeline.locator(".htl-gap-pill")).toHaveText("2 h quiet");
+  const canvas = (await timeline.locator(".htl-canvas-wrap").boundingBox())!;
+  const last = (await timeline.locator(".htl-track.hue0").first().locator(".agspan").last().boundingBox())!;
+  expect(canvas.x + canvas.width - (last.x + last.width)).toBeLessThan(80);
   await expect(timeline).not.toContainText("0 tok");
   await timeline.getByRole("button", { name: "2 agents with no recorded turns" }).click();
   await expect(timeline.getByRole("button", { name: "writer", exact: true })).toBeVisible();
@@ -86,15 +91,15 @@ test("the Agents view shows a lane per agent, their messages in order, and sends
   await expect(agents.locator(".agmap-detail h3")).toHaveText("you to lead · 0:00");
   expect(await names.boundingBox()).toEqual(namesBefore);
 
+  await timeline.locator(".agarcs circle").first().click();
+  await expect(agents.locator(".agmap-detail h3")).toContainText("lead to implementer");
+  await span.click();
+  await expect(agents.locator(".agmap-detail h3")).toHaveText("implementer");
   await page.keyboard.down("Control");
   for (let i = 0; i < 6; i++) await page.mouse.wheel(0, 100);
   await page.keyboard.up("Control");
   await expect.poll(overflow).toBeLessThanOrEqual(0);
 
-  await timeline.locator(".agarcs circle").first().click();
-  await expect(agents.locator(".agmap-detail h3")).toContainText("lead to implementer");
-  await span.click();
-  await expect(agents.locator(".agmap-detail h3")).toHaveText("implementer");
   await agents.getByRole("button", { name: "implementer", exact: true }).click();
   await expect(agents.locator(".agmap-detail")).toContainText("0.2M tok · 1 turn");
   await agents.getByRole("textbox", { name: "Message" }).fill("Handle quoted newlines");
