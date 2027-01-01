@@ -690,6 +690,19 @@ pub async fn serve_sessions(
             let (turns, more) = agents.timeline.query(before, since, limit);
             SessionsReply::Timeline { turns, more }
         }
+        SessionsRequest::Family { session } => {
+            let mut root = vec![session];
+            // A live root goes by the agent's id and by this node's.
+            if let Some(live) = agents.sessions.get(&root[0]) {
+                root.extend([live.id.clone(), live.link_name()]);
+            }
+
+            let (members, more) = agents.reopen.family_of(&root);
+            SessionsReply::Family {
+                agents: members,
+                more,
+            }
+        }
         SessionsRequest::Routines { session } => SessionsReply::Routines {
             routines: agents
                 .routines

@@ -624,6 +624,7 @@ mod agent {
                     agent: "claude".into(),
                     mode: Some("plan".into()),
                     background: false,
+                    independent: false,
                 }),
                 ..SessionInfo::default()
             };

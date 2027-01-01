@@ -162,10 +162,11 @@ pub(super) async fn orphaned(mut heard: mpsc::Receiver<Parent>) -> bool {
 
 impl Family {
     /// Has `session`, a child, tell its parent how it stands, and when the
-    /// parent is on another machine check on it, for as long as it runs.
+    /// parent is on another machine check on it, for as long as it runs. An
+    /// independent child only tells.
     pub(crate) fn watch_parent(&self, session: &Arc<Session>, since: Since) {
         self.tell_parent(session, since);
-        let Some(link) = session.info().parent else {
+        let Some(link) = session.info().parent.filter(|link| !link.independent) else {
             return;
         };
 

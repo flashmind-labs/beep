@@ -359,6 +359,10 @@ pub struct ParentLink {
     /// once it closes, which it does when its parent closes.
     #[serde(default)]
     pub background: bool,
+    /// Started in another project than its parent's: the parent's end leaves
+    /// it running, and then it lists as a chat of its own.
+    #[serde(default)]
+    pub independent: bool,
 }
 
 /// The git checkout a session works in, as its node works it out from what

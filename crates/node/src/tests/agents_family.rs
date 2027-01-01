@@ -27,7 +27,7 @@ while read -r line; do
     *'"text":"hang'*) prompt=$(id) ;;
     *'"session/cancel"'*) [ -n "$prompt" ] && printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$prompt" ;;
     *'name it'*) printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-%s","update":{"sessionUpdate":"session_info_update","title":"Named by the agent"}}}\n' "$$"; reply '{"stopReason":"end_turn"}' ;;
-    *'say it'*) printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It is done."}}}}\n' "$$"; reply '{"stopReason":"end_turn"}' ;;
+    *'say it'*) printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It is done."}}}}\n' "$$"; reply '{"stopReason":"end_turn","usage":{"totalTokens":42,"inputTokens":40,"outputTokens":2}}' ;;
     *'"session/prompt"'*) reply '{"stopReason":"end_turn"}' ;;
     *'"method"'*'"id"'*|*'"id"'*'"method"'*) reply '{}' ;;
   esac
@@ -156,6 +156,7 @@ async fn the_depth_a_caller_on_another_machine_passes_is_checked_here() {
         agent: "kid".into(),
         mode: None,
         background: false,
+        independent: false,
     };
     let refused = rig
         .agents
@@ -230,27 +231,46 @@ async fn an_agent_reaches_only_its_own_children() {
     rig.agents.shutdown().await;
 }
 
+/// A finished child leaves history to its parent's family, which still
+/// lists it, with what it used, from the note a restarted node reads.
 #[tokio::test]
-async fn history_leaves_out_the_sessions_an_agent_started() {
+async fn a_finished_child_stays_in_its_family_and_out_of_history() {
     let rig = Rig::new();
     let parent = root(&rig.agents, &rig.top, rig.dir.path()).await;
-    let child = child_of(&rig.agents, &parent, "kid", "work", rig.dir.path()).await;
-    until(&child, |live| live.agent_session.is_some()).await;
-    let seen = |session: &Session| Seen {
+    let child = child_of(&rig.agents, &parent, "kid", "say it", rig.dir.path()).await;
+    until(&child, |live| live.info.turns == 1).await;
+    child.close().await;
+    let (top, kid) = (parent.link_name(), child.link_name());
+    let note = rig.agents.reopen.saved_sessions();
+    rig.agents.shutdown().await;
+
+    let restarted = Rig::new();
+    restarted.agents.reopen.keep_saved(note);
+    let (members, more) = restarted
+        .agents
+        .reopen
+        .family_of(std::slice::from_ref(&top));
+    let member = members
+        .iter()
+        .find(|info| info.id == kid)
+        .expect("the child is a member");
+    assert_eq!((member.tokens, member.turns), (42, 1));
+    assert_eq!(member.state.status, Status::Ended);
+    assert_eq!((members.len(), more), (2, false));
+
+    let seen = |id: &SessionId| Seen {
         agent: Agent::Claude,
-        id: session.info().id,
-        cwd: rig.dir.path().to_path_buf(),
+        id: id.clone(),
+        cwd: restarted.dir.path().to_path_buf(),
         started_at: 0,
         last_activity: 0,
         title: None,
         file: None,
     };
-    let mut history = vec![seen(&parent), seen(&child)];
-
-    rig.agents.listings.drop_subagents(&mut history);
-
-    assert_eq!(history, [seen(&parent)]);
-    rig.agents.shutdown().await;
+    let mut history = vec![seen(&top), seen(&kid)];
+    restarted.agents.listings.drop_subagents(&mut history);
+    assert_eq!(history, [seen(&top)]);
+    restarted.agents.shutdown().await;
 }
 
 /// Stop ends the parent's own turn and leaves the agents it started
@@ -667,6 +687,7 @@ async fn another_machines_manager_gives_a_session_here_a_parent_only_as_itself()
         agent: "top".into(),
         mode: None,
         background: false,
+        independent: false,
     };
     let adopt = |from: &str, id: &SessionId, link: &ParentLink| {
         crate::tools::children::answer_peer(

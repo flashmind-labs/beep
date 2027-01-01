@@ -81,6 +81,7 @@ impl Family {
             agent: info.agent.clone(),
             mode: None,
             background: false,
+            independent: false,
         })
     }
 
@@ -156,7 +157,10 @@ impl Family {
 
         for child in self.sessions.children_of(&self.who_of(session)) {
             self.watch_parent(&child, Since::Start);
-            child.follow(session.live.clone());
+
+            if !child.info().parent.is_some_and(|link| link.independent) {
+                child.follow(session.live.clone());
+            }
         }
     }
 
@@ -165,6 +169,7 @@ impl Family {
         (link.machine == self.links.me())
             .then(|| self.sessions.get(&link.session))
             .flatten()
+            .filter(|_| !link.independent)
             .map(|parent| parent.live.clone())
     }
 

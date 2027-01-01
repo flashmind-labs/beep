@@ -32,6 +32,8 @@ const RESUMED: &str = "Resumed after beep-node restarted";
 
 /// The most sessions the note keeps, for sessions taken over later.
 const KEPT_SAVED: usize = 500;
+/// The most members of a family one answer holds.
+const FAMILY_LIMIT: usize = 100;
 
 /// Why a session is read to start again.
 #[derive(Clone, Copy, PartialEq)]
@@ -141,6 +143,53 @@ impl Reopen {
         kept_with(&mut crate::lock(&self.saved), now, |kept| &kept.info.id)
     }
 
+    /// The sessions under the root `root` names by any of its ids, and the
+    /// root itself, live or kept, newest first; true when some were cut. An
+    /// assistant's family is not given.
+    pub(crate) fn family_of(&self, root: &[SessionId]) -> (Vec<SessionInfo>, bool) {
+        let mut saved = self.saved_sessions();
+
+        if saved
+            .iter()
+            .any(|kept| kept.info.assistant && root.contains(&kept.info.id))
+        {
+            return (Vec::new(), false);
+        }
+
+        saved.retain(|kept| {
+            let info = &kept.info;
+            !info.reviewer
+                && (root.contains(&info.id)
+                    || info
+                        .parent
+                        .as_ref()
+                        .is_some_and(|link| root.contains(&link.root)))
+        });
+        saved.sort_by(|a, b| {
+            let (a, b) = (&a.info, &b.info);
+            b.started_at
+                .cmp(&a.started_at)
+                .then_with(|| a.id.as_ref().cmp(b.id.as_ref()))
+        });
+        let more = saved.len() > FAMILY_LIMIT;
+        saved.truncate(FAMILY_LIMIT);
+
+        let sessions = self.sessions.read();
+        let members = saved
+            .into_iter()
+            .map(|kept| {
+                let mut info = kept.info;
+                info.state.status = find_session(&sessions, &info.id)
+                    .map_or(Status::Ended, |live| {
+                        watched::read(&live.live, |live| live.status())
+                    });
+                info
+            })
+            .collect();
+
+        (members, more)
+    }
+
     /// Takes the sessions kept in the note from before the node started.
     pub(crate) fn keep_saved(&self, saved: Vec<SavedSession>) {
         *crate::lock(&self.saved) = saved;
@@ -182,7 +231,7 @@ impl Reopen {
 
     /// What `session` is now, once the agent gave it its own id: what it
     /// goes on with, and whether it is a reviewer or the assistant as
-    /// listings say. Its state, spend and last words are left out.
+    /// listings say, and what it used. Its state and last words are left out.
     fn saved_of(session: &Session) -> Option<SavedSession> {
         watched::read(&session.live, |live| {
             live.agent_session.as_ref()?;
@@ -205,6 +254,10 @@ impl Reopen {
                     persona: info.persona.clone(),
                     continues: info.continues.clone(),
                     issue: info.issue,
+                    tokens: info.tokens,
+                    turns: info.turns,
+                    started_at: info.started_at,
+                    last_activity: info.last_activity,
                     ..SessionInfo::default()
                 },
                 effort: live.effort,

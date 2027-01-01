@@ -155,6 +155,8 @@ impl Live {
             models: tokens.models,
             agent_session: self.agent_session.clone(),
         });
+        // The restart note keeps what each session used.
+        crate::events::open_changed();
     }
 
     /// Takes a `usage_update`'s running cost and the rate limits it carries.

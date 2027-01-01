@@ -7,8 +7,8 @@ use super::{
     listings::{Listed, Listings},
     live::TAIL_ENTRIES,
     running::Starter,
-    session::{Command, History, Lined, Source},
-    sessions,
+    session::{Command, History, Lined, Source, ended_for_good},
+    sessions::{self, find_session},
 };
 use crate::logs::found::{self, Agent};
 use crate::logs::picture::Picture;
@@ -19,8 +19,8 @@ use crate::occupancy::Holding;
 use anyhow::{Context, Result};
 use beep_proto::node::{
     agent::{
-        Entry, ExternalAsk, ExternalSession, HistoryCursor, MAX_EXTERNAL_NAMED, Presence,
-        SessionFolder, SessionInfo, SessionPage, Status,
+        Entry, ExternalAsk, ExternalSession, HistoryCursor, MAX_EXTERNAL_NAMED, ParentLink,
+        Presence, SessionFolder, SessionInfo, SessionPage, Status,
     },
     events::Topic,
 };
@@ -240,7 +240,9 @@ impl Listings {
 
     /// Leaves out the sessions an agent started: they show under their
     /// parent, not as history of their own. The assistant's threads stay,
-    /// as its chats list them. This runs before a page is cut to its limit.
+    /// as its chats list them, and an independent session whose parent here
+    /// is gone. A parent on another machine is not seen from here, so its
+    /// sessions stay out. This runs before a page is cut to its limit.
     pub(crate) fn drop_subagents(&self, seen: &mut Vec<found::Seen>) {
         let saved = self.reopen.saved_sessions();
         let assistants: HashSet<&SessionId> = saved
@@ -248,14 +250,21 @@ impl Listings {
             .filter(|saved| saved.info.assistant)
             .map(|saved| &saved.info.id)
             .collect();
+        let me = self.reopen.links.me();
+        let live = self.sessions.read();
+        let parent_gone = |link: &ParentLink| {
+            link.machine == me
+                && ![&link.session, &link.key].into_iter().any(|id| {
+                    find_session(&live, id)
+                        .is_some_and(|parent| !watched::read(&parent.live, ended_for_good))
+                })
+        };
         let subagents: HashSet<&SessionId> = saved
             .iter()
             .filter(|saved| {
-                saved
-                    .info
-                    .parent
-                    .as_ref()
-                    .is_some_and(|link| !assistants.contains(&link.session))
+                saved.info.parent.as_ref().is_some_and(|link| {
+                    !assistants.contains(&link.session) && !(link.independent && parent_gone(link))
+                })
             })
             .map(|saved| &saved.info.id)
             .collect();

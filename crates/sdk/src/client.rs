@@ -637,6 +637,7 @@ impl Companion {
                 agent: String::new(),
                 mode: None,
                 background: false,
+                independent: false,
             },
             "account": args.account.as_deref().map(str::trim).filter(|a| !a.is_empty()),
             "title": args.title,

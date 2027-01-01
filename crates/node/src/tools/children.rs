@@ -265,8 +265,19 @@ impl Calls<'_> {
                 .flatten()
         });
 
+        // Decided once, here. A child given no folder starts in the parent's
+        // project, and an assistant's threads stay its own.
+        let independent = match &cwd {
+            Some(cwd) if !parent.info().assistant => {
+                let on = target.as_ref().map(|machine| machine.id);
+                other_project(self.reach.mesh.clone(), parent.info().cwd, cwd.clone(), on).await
+            }
+            _ => false,
+        };
         let link = ParentLink {
-            background,
+            // Deleting on close is for a child that ends with its parent.
+            background: background && !independent,
+            independent,
             ..self.agents.family.link_for(parent, self.reach.who)?
         };
         let start = ChildStart {
@@ -653,6 +664,55 @@ where
     }
 
     view
+}
+
+/// Whether the folder `to`, on the machine `on` (`None` for this one), is of
+/// another project than `from` here: the registered projects say, else the
+/// main checkouts, else whether one folder holds the other.
+async fn other_project(
+    mesh: Option<Mesh>,
+    from: String,
+    to: String,
+    on: Option<EndpointId>,
+) -> bool {
+    tokio::task::spawn_blocking(move || {
+        let local = |folder: &str| {
+            crate::machine::env::locate::folder(Some(folder)).unwrap_or_else(|_| folder.into())
+        };
+        let from = local(&from);
+        let to = match on {
+            None => local(&to),
+            Some(_) => to.into(),
+        };
+
+        if let Some(mesh) = &mesh {
+            let project = |folder: &Path, machine| {
+                crate::agents::projects::of_folder(mesh, &folder.to_string_lossy(), machine)
+            };
+
+            if let (Some(mine), Some(theirs)) = (
+                project(&from, mesh.me()),
+                project(&to, on.unwrap_or_else(|| mesh.me())),
+            ) {
+                return mine != theirs;
+            }
+        }
+
+        if on.is_some() {
+            return true;
+        }
+
+        let main = |folder: &Path| {
+            crate::logs::found::folder_place::of_folder(folder).map(|place| place.main)
+        };
+
+        match (main(&from), main(&to)) {
+            (Some(mine), Some(theirs)) => mine != theirs,
+            _ => !(from.starts_with(&to) || to.starts_with(&from)),
+        }
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// The plan that starts a child in a new worktree on branch `worktree`, when

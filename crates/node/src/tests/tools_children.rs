@@ -1,4 +1,5 @@
 use super::*;
+use crate::logs::found::{Agent, Seen};
 use {
     crate::agents::{AgentKind, Begin, Parts, child_reach::show_children},
     beep_proto::{
@@ -196,6 +197,52 @@ async fn a_project_child_uses_its_checkout_and_accepts_followups() {
     let (failed, text) = tool(&node, &parent_id, Tool::AgentStatus, json!({"id":done.id})).await;
     assert!(!failed, "{text}");
     assert_eq!(view(&text).turns, 2);
+
+    // A child in another project is not closed with its parent, and is then a
+    // chat of its own. One in the parent's folder tree ends with it.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let (failed, text) = tool(
+        &node,
+        &parent_id,
+        Tool::StartAgent,
+        json!({"harness":"kid", "prompt":"work", "cwd":elsewhere.path(), "wait":true, "background":true}),
+    )
+    .await;
+    assert!(!failed, "{text}");
+    let other = node
+        .agents
+        .sessions
+        .child_of(&who, &ChildId::from(view(&text).id.as_str()).session)
+        .unwrap();
+    let link = other.info().parent.expect("a link");
+    assert!(link.independent && !link.background);
+    assert!(!child.info().parent.expect("a link").independent);
+
+    let seen = |session: &Session| Seen {
+        agent: Agent::Claude,
+        id: session.link_name(),
+        cwd: dir.path().to_path_buf(),
+        started_at: 0,
+        last_activity: 0,
+        title: None,
+        file: None,
+    };
+    let mut history = vec![seen(&child), seen(&other)];
+    node.agents.listings.drop_subagents(&mut history);
+    assert_eq!(history, []);
+
+    parent.close().await;
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        watched::wait_for(&mut child_live, |live| live.status() == Status::Ended),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(other.info().state.status, Status::Idle);
+    let mut history = vec![seen(&child), seen(&other)];
+    node.agents.listings.drop_subagents(&mut history);
+    assert_eq!(history, [seen(&other)]);
     node.agents.shutdown().await;
     endpoint.close().await;
 }
@@ -429,6 +476,7 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
                 agent: "companion".into(),
                 mode: None,
                 background: false,
+                independent: false,
             },
             account: None,
             title: None,
@@ -547,6 +595,7 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
                 agent: "companion".into(),
                 mode: None,
                 background: true,
+                independent: false,
             },
             account: None,
             title: None,
@@ -581,6 +630,7 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
                 agent: "companion".into(),
                 mode: None,
                 background: false,
+                independent: false,
             },
             account: None,
             title: None,
@@ -743,6 +793,7 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
                 agent: "companion".into(),
                 mode: None,
                 background: false,
+                independent: false,
             },
             account: None,
             title: None,

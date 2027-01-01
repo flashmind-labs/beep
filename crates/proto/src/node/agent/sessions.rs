@@ -478,6 +478,11 @@ pub enum SessionsRequest {
         path: RelPath,
         op: CsvOp,
     },
+    /// The sessions under the root `session`, live or kept. Answered with
+    /// `Family`. Older nodes refuse it.
+    Family {
+        session: SessionId,
+    },
 }
 
 /// Operations on a CSV/TSV file served from disk without loading the whole file.
@@ -999,6 +1004,12 @@ pub enum SessionsReply {
     /// The answer to `Csv`.
     Csv {
         reply: CsvReply,
+    },
+    /// The answer to `Family`: its members on this node, the root too when it
+    /// is here, newest first, and `more` when some were cut.
+    Family {
+        agents: Vec<SessionInfo>,
+        more: bool,
     },
 }
 
