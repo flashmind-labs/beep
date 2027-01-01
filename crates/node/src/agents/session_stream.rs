@@ -76,6 +76,9 @@ pub(crate) async fn send_session(
     };
 
     if matches!(request, Request::Close {}) {
+        // The user's close, which its parent may not undo. Refused when it
+        // already ends; `close` waits for the end either way.
+        let _ = session.order(Command::Close { by_user: true }).await;
         session.close().await;
         return Ok(session.info());
     }

@@ -462,6 +462,25 @@ async fn an_agent_starts_follows_messages_and_stops_its_own_child() {
     .await
     .expect("the reopened child finishes a turn")
     .unwrap();
+
+    // The parent may not reopen a child the user closed.
+    let session = ChildId::from(done.id.as_str()).session;
+    crate::agents::send_session(
+        &node.agents,
+        "kid",
+        &session,
+        beep_proto::node::agent::Request::Close {},
+    )
+    .await
+    .expect("the user closes it");
+    let (failed, text) = tool(
+        &node,
+        &mine,
+        Tool::SendToAgent,
+        json!({ "id": done.id, "text": "again" }),
+    )
+    .await;
+    assert!(failed && text.contains("The user closed"), "{text}");
     node.agents.shutdown().await;
 }
 
