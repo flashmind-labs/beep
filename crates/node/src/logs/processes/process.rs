@@ -21,6 +21,15 @@ const HARNESSES: [&str; 8] = [
 const HARNESS_PACKAGES: [&str; 2] = ["@openai/codex", "@anthropic-ai/claude-code"];
 
 impl Process {
+    /// An MCP server, by its name: `pch mcp`, `@playwright/mcp`. The agent starts
+    /// its servers again when it resumes, so one does not hold it open. Any other
+    /// name counts as work left running.
+    pub(crate) fn mcp_server(&self) -> bool {
+        self.command
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word.eq_ignore_ascii_case("mcp"))
+    }
+
     pub(crate) fn helper(&self) -> bool {
         let mut words = self.command.split_whitespace();
         let Some(program) = words.next() else {

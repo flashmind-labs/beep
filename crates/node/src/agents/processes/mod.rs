@@ -659,7 +659,9 @@ impl Processes {
     /// process that is not a helper, or a temporary container. One whose
     /// processes cannot be read counts as running.
     pub(super) async fn left_running(&self) -> bool {
-        if self.poll(false).await.is_err() || self.ours().iter().any(|p| !p.helper()) {
+        if self.poll(false).await.is_err()
+            || self.ours().iter().any(|p| !p.helper() && !p.mcp_server())
+        {
             return true;
         }
 
