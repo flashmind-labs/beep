@@ -277,6 +277,21 @@ impl Spend {
                 parts: BTreeMap::new(),
             }]);
         }
+        if agent == Agent::Grok {
+            // A move brings no `usage.json`: what Grok records here from now
+            // on is added to what it spent here before.
+            let usage = path.with_file_name(crate::logs::spend::grok::FILE);
+            let mut database: Database = parsed(self.with_store(|store| store.state(&usage))?)?;
+            database.agent = Some(agent);
+            database.stamp = Stamp::default();
+            database.earlier = self.with_store(|store| store.parts(&usage))?;
+            return self.save(&[Write::Database {
+                path: usage,
+                agent,
+                database,
+                parts: BTreeMap::new(),
+            }]);
+        }
         if agent == Agent::Agy {
             // A database is read whole: what it holds now is left out of
             // every read, and the next pass reads it.

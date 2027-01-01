@@ -36,9 +36,11 @@ pub(crate) struct Summary {
     /// `subagent` for one a session started.
     #[serde(default)]
     session_kind: Option<String>,
-    /// The session it was forked from, whose updates it starts with.
+    /// The session it was forked from, whose turns it starts with.
     #[serde(default)]
     parent_session_id: Option<String>,
+    #[serde(default)]
+    forked_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -49,7 +51,10 @@ pub(crate) struct Info {
 
 impl Summary {
     pub(crate) fn is_subagent(&self) -> bool {
-        self.session_kind.as_deref() == Some("subagent")
+        // `subagent`, or `subagent_fork` for one given its parent's context.
+        self.session_kind
+            .as_deref()
+            .is_some_and(|kind| kind.starts_with("subagent"))
     }
 
     fn started_at(&self) -> Option<u64> {
@@ -59,7 +64,10 @@ impl Summary {
     /// When it was forked from another session, in Unix seconds.
     pub(crate) fn forked_at(&self) -> Option<u64> {
         self.parent_session_id.as_ref()?;
-        self.started_at()
+        self.forked_at
+            .as_deref()
+            .and_then(unix_seconds)
+            .or_else(|| self.started_at())
     }
 }
 
@@ -138,11 +146,21 @@ pub(crate) fn group_name(folder: &Path) -> String {
     format!("{slug}-{}", &hash.as_str()[..16])
 }
 
-/// Whether `path` is the transcript of a session in place: its folder is
-/// named by an id alone, which one set aside or still arriving is not.
+/// Whether `path` is the transcript of a session in place.
 pub(crate) fn is_updates(path: &Path) -> bool {
+    in_place(path, UPDATES)
+}
+
+/// Whether `path` is the usage record of a session in place.
+pub(crate) fn is_usage(path: &Path) -> bool {
+    in_place(path, crate::logs::spend::grok::FILE)
+}
+
+/// Whether `path` is the file `name` of a session whose folder is named by an
+/// id alone, which one set aside or still arriving is not.
+fn in_place(path: &Path, name: &str) -> bool {
     let id = path.parent().and_then(Path::file_name);
-    path.file_name().is_some_and(|name| name == UPDATES)
+    path.file_name().is_some_and(|file| file == name)
         && id.is_some_and(|id| !id.as_encoded_bytes().contains(&b'.'))
 }
 

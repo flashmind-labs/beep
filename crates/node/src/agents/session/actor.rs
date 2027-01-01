@@ -1574,7 +1574,7 @@ impl Actor {
 
     /// Reads what a pi, omp or Grok session spent from its own log when ACP
     /// reports no cost, one read at a time.
-    fn read_pi_cost(&mut self) {
+    pub(super) fn read_pi_cost(&mut self) {
         if !matches!(self.agent.as_str(), "pi" | "omp" | "grok") || self.reading_cost {
             return;
         }

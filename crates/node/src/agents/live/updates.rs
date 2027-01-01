@@ -71,6 +71,8 @@ impl Live {
                 if self.info.state.status == Status::Starting =>
             {
                 match &chunk.content {
+                    ContentBlock::Text(text)
+                        if self.info.agent == "grok" && crate::tags::is_reminder(&text.text) => {}
                     ContentBlock::Text(text) => {
                         if chunk.meta.as_ref().is_some_and(|meta| {
                             meta.get("isCompactSummary") == Some(&Value::Bool(true))

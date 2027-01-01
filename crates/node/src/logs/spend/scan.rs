@@ -334,13 +334,6 @@ fn list_logs(roots: &Roots, done: &mut Pass) -> Vec<Listed> {
         out.append(&mut logs);
     }
 
-    if let Some(root) = &roots.grok {
-        let mut logs = Vec::new();
-        collect(Agent::Grok, root, 2, &found::grok::is_updates, &mut logs);
-        done.truncated |= logs.len() >= MAX_LISTED;
-        out.append(&mut logs);
-    }
-
     done.truncated |= claude >= MAX_LISTED;
     out
 }
@@ -394,20 +387,6 @@ fn read_log(
         *entry = LogFile::new(log.agent);
     }
 
-    // Grok's log names neither its session nor its folder: its summary does.
-    if log.agent == Agent::Grok {
-        match grok::header(&log.path)? {
-            Some(header) => {
-                entry.take(header, accounts);
-            }
-            None => {
-                entry.stamp = log.stamp;
-                entry.read = log.stamp.len;
-                return Ok(rewritten);
-            }
-        }
-    }
-
     let mut file = File::open(&log.path)?;
     file.seek(SeekFrom::Start(entry.read))?;
     let mut reader = BufReader::new(file);
@@ -450,11 +429,7 @@ fn read_log(
             continue;
         };
 
-        if log.agent == Agent::Grok {
-            for parsed in grok::lines(text) {
-                entry.take(parsed, accounts);
-            }
-        } else if let Some(parsed) = parse(log.agent, text) {
+        if let Some(parsed) = parse(log.agent, text) {
             entry.take(parsed, accounts);
         }
     }
@@ -539,6 +514,13 @@ fn list_databases(roots: &Roots, done: &mut Pass) -> Vec<(Agent, PathBuf)> {
         out.extend(files.into_iter().map(|file| (Agent::Flsh, file.path)));
     }
 
+    if let Some(root) = &roots.grok {
+        let mut files = Vec::new();
+        collect(Agent::Grok, root, 2, &found::grok::is_usage, &mut files);
+        done.truncated |= files.len() >= MAX_LISTED;
+        out.extend(files.into_iter().map(|file| (Agent::Grok, file.path)));
+    }
+
     if let Some(root) = &roots.agy {
         let mut files = Vec::new();
         collect(
@@ -614,6 +596,7 @@ fn read_databases(
         };
 
         let read = match agent {
+            Agent::Grok => grok::session(&path, accounts).map_err(|e| e.to_string()),
             Agent::OpenCode => databases::opencode(&path, accounts).map_err(|e| e.to_string()),
             Agent::Agy => {
                 agy::conversation(&path, previous.skipped, accounts).map_err(|e| e.to_string())

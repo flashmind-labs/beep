@@ -42,6 +42,8 @@ pub(super) fn reported_tokens(
         .and_then(|quota| quota.get("token_count"))
         .and_then(total)
         .or(usage)
+        // Grok's is in `_meta.usage`.
+        .or_else(|| meta.and_then(|meta| meta.get("usage")).and_then(total))
         .unwrap_or(0);
     TurnTokens { total, models }
 }

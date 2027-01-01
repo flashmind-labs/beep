@@ -1,36 +1,33 @@
-//! Grok's log, `updates.jsonl`: each `turn_completed` update carries what the
-//! turn spent by model, its subagents' calls counted in, and what it cost in
-//! ticks when xAI priced it.
+//! What Grok sessions spent, from each one's `usage.json`: every turn by
+//! model, with what xAI priced it at in ticks, read whole again whenever it
+//! changes. It counts the subagents a session started, background ones too,
+//! which the turns of `updates.jsonl` leave out.
 
-use super::{Line, Request};
-use crate::logs::found::grok;
+use super::{
+    billing::Accounts,
+    ledger::{BucketKey, Part},
+};
+use crate::logs::found::{Agent, grok, unix_seconds};
 use crate::logs::prices::Tokens;
+use beep_proto::{ModelId, SessionId, node::usage::Billing};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io, path::Path};
 
+pub(crate) const FILE: &str = "usage.json";
 const TICKS_PER_USD: f64 = 1e10;
 
 #[derive(Deserialize)]
-struct Entry {
-    timestamp: u64,
-    params: Params,
-}
-
-#[derive(Deserialize)]
-struct Params {
-    update: Update,
-}
-
-#[derive(Deserialize)]
-struct Update {
-    prompt_id: String,
-    usage: Usage,
+struct File {
+    #[serde(default)]
+    session: ModelUsage,
+    #[serde(default)]
+    turns: Vec<Turn>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Usage {
+struct Turn {
+    ended_at: String,
     #[serde(default)]
     model_usage: BTreeMap<String, ModelUsage>,
 }
@@ -46,83 +43,79 @@ struct ModelUsage {
     cost_usd_ticks: Option<i64>,
 }
 
-/// The header of the log at `updates`; `None` for a subagent's, which its
-/// parent's turns already count. An error when its summary cannot be read,
-/// as while Grok writes it, so the log is read again later.
-pub(crate) fn header(updates: &Path) -> io::Result<Option<Line>> {
-    let summary = grok::summary(updates)
+fn dollars(ticks: i64) -> f64 {
+    ticks as f64 / TICKS_PER_USD
+}
+
+fn read(usage: &Path) -> io::Result<File> {
+    Ok(serde_json::from_slice(&fs::read(usage)?)?)
+}
+
+/// What the session whose `usage.json` is `usage` spent. Nothing for a
+/// subagent, which the session that started it counts. An error when its
+/// files cannot be read whole, as while Grok writes them.
+pub(crate) fn session(
+    usage: &Path,
+    accounts: &mut Accounts,
+) -> io::Result<BTreeMap<SessionId, Part>> {
+    let summary = grok::summary(usage)
         .ok_or_else(|| io::Error::other("the session's summary is not readable"))?;
 
     if summary.is_subagent() {
-        return Ok(None);
+        return Ok(BTreeMap::new());
     }
 
-    Ok(Some(Line::Session {
-        forked_at: summary.forked_at(),
-        id: summary.info.id,
-        cwd: summary.info.cwd,
-        provider: None,
-    }))
-}
-
-/// The requests one line of the log records, one for each model of a turn.
-pub(crate) fn lines(text: &str) -> Vec<Line> {
-    if !text.contains("\"turn_completed\"") {
-        return Vec::new();
-    }
-
-    let Ok(entry) = serde_json::from_str::<Entry>(text) else {
-        return Vec::new();
+    // A fork starts with its parent's turns.
+    let forked_at = summary.forked_at().unwrap_or(0);
+    let cwd = summary.info.cwd;
+    let billing = accounts.resolve(Agent::Grok, Billing::Unknown, None, Some(&cwd));
+    let mut part = Part {
+        cwd,
+        ..Part::default()
     };
-    let Entry { timestamp, params } = entry;
-    let prompt = params.update.prompt_id;
 
-    params
-        .update
-        .usage
-        .model_usage
-        .into_iter()
-        .map(|(model, usage)| {
-            let digest = Sha256::digest(format!("{prompt}/{model}"));
-            let mut key = [0; 8];
-            key.copy_from_slice(&digest[..8]);
-            Line::Request(Request {
-                at: timestamp,
-                key: Some(u64::from_le_bytes(key)),
-                tokens: Tokens {
-                    input: usage
-                        .input_tokens
-                        .saturating_sub(usage.cached_read_tokens)
-                        .saturating_sub(usage.cache_creation_tokens),
-                    output: usage.output_tokens,
-                    cache_read: usage.cached_read_tokens,
-                    cache_write: usage.cache_creation_tokens,
-                    cache_write_long: 0,
-                },
-                cost_usd: usage
-                    .cost_usd_ticks
-                    .map(|ticks| ticks as f64 / TICKS_PER_USD),
-                model: Some(model),
-                ..Request::default()
-            })
-        })
-        .collect()
-}
+    for turn in read(usage)?.turns {
+        let Some(at) = unix_seconds(&turn.ended_at).filter(|at| *at >= forked_at) else {
+            continue;
+        };
 
-/// What session `id` of the sessions folder `sessions` spent, as its
-/// `usage.json` totals it; `None` when xAI priced none of it. Blocking.
-pub(crate) fn session_cost(sessions: &Path, id: &str) -> Option<f64> {
-    #[derive(Deserialize)]
-    struct File {
-        session: ModelUsage,
+        for (model, spent) in turn.model_usage {
+            let tokens = Tokens {
+                input: spent
+                    .input_tokens
+                    .saturating_sub(spent.cached_read_tokens)
+                    .saturating_sub(spent.cache_creation_tokens),
+                output: spent.output_tokens,
+                cache_read: spent.cached_read_tokens,
+                cache_write: spent.cache_creation_tokens,
+                cache_write_long: 0,
+            };
+
+            part.buckets
+                .entry(BucketKey {
+                    hour: at - at % 3600,
+                    model: ModelId::new(model.as_str()),
+                    billing,
+                })
+                .or_default()
+                .add(&model, &tokens, spent.cost_usd_ticks.map(dollars));
+        }
     }
 
+    if part.buckets.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+
+    Ok(BTreeMap::from([(summary.info.id, part)]))
+}
+
+/// What session `id` of the sessions folder `sessions` spent so far; `None`
+/// when xAI priced none of it. Blocking.
+pub(crate) fn session_cost(sessions: &Path, id: &str) -> Option<f64> {
     let usage = fs::read_dir(sessions)
         .ok()?
         .flatten()
-        .map(|group| group.path().join(id).join("usage.json"))
+        .map(|group| group.path().join(id).join(FILE))
         .find(|path| path.is_file())?;
-    let file: File = serde_json::from_slice(&fs::read(usage).ok()?).ok()?;
-    let ticks = file.session.cost_usd_ticks?;
-    Some(ticks as f64 / TICKS_PER_USD)
+    read(&usage).ok()?.session.cost_usd_ticks.map(dollars)
 }

@@ -759,6 +759,11 @@ fn grok(path: &Path) -> io::Result<Vec<Entry>> {
 
         if let Some(kind) = kind {
             let content = update["content"].clone();
+
+            if kind == EntryKind::User && content["text"].as_str().is_some_and(tags::is_reminder) {
+                continue;
+            }
+
             match &mut said {
                 Some((_, parts)) => parts.push(content),
                 None => said = Some((kind, vec![content])),

@@ -156,7 +156,7 @@ mod agy_conversations {
 }
 
 /// A Grok session is a folder: it moves as one file, is filed whole under the
-/// folder it arrives in, and is listed, read, priced and deleted there.
+/// folder it arrives in, and is listed, read and deleted there.
 #[test]
 fn a_grok_session_moves_whole_and_is_read_where_it_lands() {
     use crate::logs::found::{self, Agent, Stores};
@@ -189,14 +189,6 @@ fn a_grok_session_moves_whole_and_is_read_where_it_lands() {
         said("user_message_chunk", "count them"),
         said("agent_message_chunk", "Two "),
         said("agent_message_chunk", "files."),
-        update(serde_json::json!({
-            "sessionUpdate": "turn_completed",
-            "prompt_id": "p1",
-            "usage": {"modelUsage": {"grok-4.6": {
-                "inputTokens": 100, "cachedReadTokens": 60, "outputTokens": 5,
-                "costUsdTicks": 20_000_000_000_i64,
-            }}},
-        })),
     ];
     let source = temp.path().join("source").join(id.as_ref());
     std::fs::create_dir_all(&source).unwrap();
@@ -240,20 +232,6 @@ fn a_grok_session_moves_whole_and_is_read_where_it_lands() {
         .map(|entry| entry.text.as_str())
         .collect();
     assert_eq!(texts, ["count them", "Two files."]);
-
-    let spent: Vec<_> = updates
-        .iter()
-        .flat_map(|line| crate::logs::spend::grok::lines(line))
-        .collect();
-    let [crate::logs::spend::Line::Request(request)] = spent.as_slice() else {
-        panic!("one request, not {spent:?}");
-    };
-    let shown = format!("{request:?}");
-    assert!(
-        shown.contains("input: 40") && shown.contains("cache_read: 60"),
-        "{shown}"
-    );
-    assert!(shown.contains("cost_usd: Some(2.0)"), "{shown}");
 
     // Arriving again sets the old copy aside, which is not listed.
     grok::arrive(&sent, &root, &id, &folders).unwrap();

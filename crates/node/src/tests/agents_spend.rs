@@ -394,3 +394,71 @@ fn the_old_ledger_s_marks_survive_being_taken_in() {
     let reports = heard(&spend, &mut None);
     assert!((cost(by_session(&reports)["s9"]) - 4.0).abs() < 1e-9);
 }
+
+#[test]
+fn a_grok_session_counts_once_as_it_is_refiled_and_comes_back() {
+    let fixture = fixture();
+    let root = fixture.roots.grok.clone().expect("a grok root");
+    let write = |group: &str, id: &str, kind: &str, turns: &[(&str, i64)]| {
+        let folder = root.join(group).join(id);
+        fs::create_dir_all(&folder).expect("folders");
+        let summary = format!(
+            "{{\"info\":{{\"id\":\"{id}\",\"cwd\":\"/srv/{group}\"}},\"session_kind\":{kind}}}"
+        );
+        fs::write(folder.join("summary.json"), summary).expect("a summary");
+        let turns: Vec<String> = turns
+            .iter()
+            .map(|(at, ticks)| {
+                format!(
+                    "{{\"endedAt\":\"{at}\",\"modelUsage\":{{\"grok-4.6\":{{\"inputTokens\":100,\"cachedReadTokens\":60,\"outputTokens\":5,\"costUsdTicks\":{ticks}}}}}}}"
+                )
+            })
+            .collect();
+        let usage = format!("{{\"turns\":[{}]}}", turns.join(","));
+        fs::write(folder.join("usage.json"), usage).expect("a usage record");
+        folder
+    };
+    let first = ("2026-11-03T08:10:00Z", 20_000_000_000);
+    let folder = write("project", "g1", "null", &[first]);
+    // The session that started it counts what this one spent.
+    write("project", "g2", "\"subagent_fork\"", &[first]);
+    let spend = fixture.spend();
+    let before = heard(&spend, &mut None);
+    assert!(
+        (cost(by_session(&before)["g1"]) - 2.0).abs() < 1e-9,
+        "{before:?}"
+    );
+    assert!(!by_session(&before).contains_key(&SessionId::from("g2")));
+
+    // Refiled under another folder.
+    let moved = root.join("other/g1");
+    fs::create_dir_all(root.join("other")).expect("folders");
+    fs::rename(folder, &moved).expect("the session moves");
+    let after = heard(&spend, &mut None);
+    assert!(
+        after
+            .iter()
+            .filter(|report| report.session.as_ref() == "g1")
+            .all(|report| (cost(report) - 2.0).abs() < 1e-9),
+        "{after:?}"
+    );
+
+    // It comes back from another machine with no usage record, then runs on.
+    fs::remove_file(moved.join("usage.json")).expect("no usage record");
+    let updates = moved.join("updates.jsonl");
+    fs::write(&updates, "").expect("a transcript");
+    spend
+        .mark_counted(Agent::Grok, &SessionId::from("g1"), &updates)
+        .expect("marked");
+    write(
+        "other",
+        "g1",
+        "null",
+        &[("2026-11-03T09:10:00Z", 5_000_000_000)],
+    );
+    let reports = heard(&spend, &mut None);
+    assert!(
+        (cost(by_session(&reports)["g1"]) - 2.5).abs() < 1e-9,
+        "{reports:?}"
+    );
+}

@@ -344,6 +344,16 @@ pub(crate) fn bare_block(text: &str) -> String {
     }
 }
 
+/// Whether `text` is a `<system-reminder>` and nothing else, as Grok sends
+/// its own notices in place of a prompt.
+pub(crate) fn is_reminder(text: &str) -> bool {
+    let text = text.trim();
+    text.strip_prefix('<')
+        .and_then(|rest| rest.strip_prefix(CONTEXT))
+        .is_some()
+        && text.ends_with(CONTEXT_CLOSE)
+}
+
 /// `text` with a bare brief at its start tagged as context, for a harness
 /// that keeps a prompt's blocks as one string.
 #[cfg(feature = "host")]

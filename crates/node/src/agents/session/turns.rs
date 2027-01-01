@@ -192,6 +192,10 @@ impl Actor {
         let tokens = result.as_ref().map(turn_tokens).unwrap_or_default();
         self.live.send_modify(|live| live.spent(tokens));
         self.read_context(&result);
+        // Grok sends no `usage_update` either, which this follows for the others.
+        if self.agent == "grok" {
+            self.read_pi_cost();
+        }
 
         if let Some(turn) = &mut self.turn
             && turn.request == request
