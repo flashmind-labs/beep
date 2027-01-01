@@ -22,10 +22,10 @@ test("a project's Harnesses sheet limits it to the harnesses picked", async ({ p
   for (const name of ["Claude Code", "Codex", "Antigravity", "OpenCode"]) await chips.getByRole("button", { name, exact: true }).click();
   await expect(chips.getByRole("button", { name: "flsh", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(chips.getByRole("button", { name: "Codex", exact: true })).toHaveAttribute("aria-pressed", "false");
-  await page.evaluate(() => window.__navigation.respond("project_harnesses", ["pi", "omp", "flsh"]));
+  await page.evaluate(() => window.__navigation.respond("project_harnesses", ["pi", "omp", "grok", "flsh"]));
   await sheet.getByRole("button", { name: "Save" }).click();
   await expect(sheet).toHaveCount(0);
-  expect(await calls(page, "project_harnesses_save")).toEqual([{ project: projectName, harnesses: ["pi", "omp", "flsh"] }]);
+  expect(await calls(page, "project_harnesses_save")).toEqual([{ project: projectName, harnesses: ["pi", "omp", "grok", "flsh"] }]);
 
   const composer = page.locator(".cc-pjc:visible").getByRole("textbox", { name: "Task for a coding agent" });
   await composer.fill("@alpha");
