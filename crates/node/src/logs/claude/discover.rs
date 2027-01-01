@@ -289,9 +289,9 @@ fn describe_picked<'a>(
 }
 
 /// The session whose transcript is `path`, `None` once the file is gone.
-/// Only its own folder is read, for whether it is that folder's newest, and
-/// only again once a file came to it or left it: a follow describes its file
-/// on every update.
+/// Only its folder is read, for whether it is the newest there, and only again
+/// once a file came to it or left it: a follow describes its file on every
+/// update. The same folder of each other account is read every time.
 pub(crate) fn describe_file(
     store: &Store,
     path: &Path,
