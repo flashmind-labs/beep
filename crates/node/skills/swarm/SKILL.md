@@ -17,7 +17,7 @@ You are the lead. You start the agents, you pass every message, and you give the
 - Start each role with `start_agent`: `title` is the role, `prompt` is its brief.
 - Roles work in your project. Do not set `project` or `cwd`.
 - A brief says: the goal, the files or folders in scope, what not to touch, and what to report when done.
-- Give each role that changes files its own `worktree`, and ask it to commit before it reports.
+- In a Git project, give each role that changes files its own `worktree`, and ask it to commit before it reports.
 - Give a tester or reviewer the branch it must check.
 - Do not set `wait`. Beep tells you when an agent finishes a turn or waits on the user.
 
