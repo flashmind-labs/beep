@@ -1,0 +1,60 @@
+import { expect, test } from "@playwright/test";
+import { exampleSession, openDesktop } from "./harness.ts";
+
+const lead = exampleSession({ title: "Build the CSV importer", status: "idle" as const, question: null });
+const parent = { machine_id: lead.machine_id, id: lead.id, key: "", root: lead.id, root_machine_id: lead.machine_id, depth: 1 };
+const member = (id: string, title: string, status: string, tokens: number) => ({ ...lead, id, title, status, parent, tokens, turns: 1 });
+const turn = (session: string, at: number, seconds: number, more: object) => ({
+  machine_id: lead.machine_id, machine_name: lead.machine_name, session, agent: "codex", cwd: lead.cwd, title: null, at, from: "agent", text: "", ended_at: at + seconds, stop: "end_turn",
+  tools: [], tool_works: [], questions: [], steers: [], reply: "", root: session === lead.id ? null : lead.id, messages: [], ...more,
+});
+const brief = (text: string) => ({ at: 0, from: `${lead.id}@${lead.machine_name}`, text });
+
+const family = {
+  agents: [{ ...lead, tokens: 212_000, turns: 2 }, member("impl", "implementer", "working", 238_000), member("test", "tester", "ended", 104_000)],
+  turns: [
+    turn(lead.id, 1_000, 12, { from: "user", text: "Build the CSV importer, with a tester", tools: [3, 8], tool_works: ["read", "run"] }),
+    turn("impl", 1_010, 34, { tools: [4, 12, 20, 28], tool_works: ["read", "edit", "edit", "run"], messages: [brief("Build importer.py from SPEC.md.")], reply: "importer.py is committed." }),
+    turn("test", 1_012, 20, { tools: [5, 10], tool_works: ["read", "edit"], messages: [brief("Write tests from SPEC.md only.")], reply: "12 tests are written." }),
+    turn(lead.id, 1_060, 40, { tools: [10, 25], tool_works: ["run", "other"] }),
+  ],
+  more: false,
+  needs_update: [],
+};
+
+test("the Team view shows a lane per agent, their messages in order, and sends to one", async ({ page }) => {
+  const view = { session: lead, plan: [], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 2, usage: null, entries: [{ kind: "user", text: "Build the CSV importer, with a tester" }] };
+  await openDesktop(page, false, { agent_family: family, agent_view: view, agent_views: { [lead.id]: view } });
+  await page.evaluate(agent => window.__navigation.open({ agent }), lead);
+  await page.getByRole("radio", { name: "Team" }).click();
+
+  const team = page.locator(".agteam");
+  await expect(team).toMatchAriaSnapshot(`
+    - text: 3 agents · 5 messages · 0.6M tokens · 1:40
+    - group "Agent timeline":
+      - button "lead"
+      - button "implementer"
+      - button "tester"
+    - text: edit run read message dashed = waiting, no tokens
+    - button /0:00 ?you to lead Build the CSV importer/ [pressed]
+    - button /0:10 ?lead to implementer Build importer\\.py from SPEC\\.md\\./
+    - button /0:12 ?lead to tester Write tests from SPEC\\.md only\\./
+    - button /0:32 ?tester to lead 12 tests are written\\./
+    - button /0:44 ?implementer to lead importer\\.py is committed\\./
+    - heading "you to lead · 0:00" [level=3]
+    - paragraph: Build the CSV importer, with a tester
+    - button "Recipient to lead"
+    - textbox "Message"
+    - button "Send" [disabled]
+  `);
+
+  await team.getByRole("button", { name: "implementer", exact: true }).click();
+  await expect(team.locator(".agteam-detail")).toContainText("0.2M tok · 1 turn");
+  await team.getByRole("textbox", { name: "Message" }).fill("Handle quoted newlines");
+  await team.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_steer").map(call => [call.args.session, call.args.steer])))
+    .toEqual([["impl", { steer: { text: "Handle quoted newlines" } }]]);
+
+  await page.getByRole("radio", { name: "Chat" }).click();
+  await expect(page.locator("#agbody").getByText("Build the CSV importer")).toBeVisible();
+});

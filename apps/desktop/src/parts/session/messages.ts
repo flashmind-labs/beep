@@ -2,7 +2,7 @@
 // answers to its questions, and interrupting it.
 import { appendEntry, clearQuestion, removeEntry, setPageQueued } from "../../stores/agents/open-page.ts";
 import { transcriptKey, transcripts } from "../../stores/agents/transcript-cache-state.ts";
-import { type Attached, attachOf, heldMessage, outboxBusy, type Extras, type OutboxRow, type Resume, type Waiting } from "../../stores/agents/agentqueue.ts";
+import { type Attached, attachOf, heldMessage, outboxBusy, type Extras, type OutboxRow, type Waiting } from "../../stores/agents/agentqueue.ts";
 import { canContinueElsewhere } from "../../stores/agents/continue-state.ts";
 import { imageLines, sentText } from "../../stores/agents/agentlog.ts";
 import { promptParts } from "../../stores/agents/promptparts-state.ts";
@@ -20,7 +20,7 @@ import { disposeQueue, showAgentQueue } from "./composer-ui.tsx";
 import { type AgentSession, type OpenAgent, type SentImage, type Started, type Steer, AG, sentImage, where } from "../../stores/agents/agents-state.ts";
 import { sendError } from "../../stores/agents/reconnect-state.ts";
 import { type Seen, replyToQuestion, sendOnce } from "../../stores/agents/agentsend.ts";
-import { continuePicks, isOpen, logStale, questionKey, resumeFollow, resumePicks, sessionPicks, openSession, setNote, startedWith, turnRuns } from "./open-state.ts";
+import { continuePicks, isOpen, logStale, questionKey, resumeFollow, resumePicks, resumeFor, sessionPicks, openSession, setNote, startedWith, turnRuns } from "./open-state.ts";
 import { redrawAgentHints } from "./session-head.tsx";
 import { drawAgentAttached } from "./attachments-view.tsx";
 import { fitAttachedImages, keepSentImages, keepAgentPics } from "./images.tsx";
@@ -163,13 +163,6 @@ async function sendBackground(session: OpenAgent, draft: Waiting, state: Mention
 }
 
 /// The resume of the ended session `o`: on the model its picks name, and then the picks.
-function resumeFor(o: OpenAgent): Resume {
-  const pick = resumePicks.get(o.session);
-  const configure = pick && (pick.model || pick.effort || pick.fast !== null) ? { model: pick.model || null, effort: pick.effort, fast: pick.fast } : null;
-
-  return { model: o.agent === "codex" ? configure?.model ?? null : null, pick: configure };
-}
-
 /// What goes beside the message to `o`: the files still uploading, and the resume when its session ended.
 function extrasOf(o: OpenAgent, q: { root?: string; reading?: string } | null, ended: boolean): Extras {
   return { attach: q ? attachOf(q) : null, resume: ended ? resumeFor(o) : null };

@@ -5,6 +5,7 @@ import { FilePicker } from "./file-picker.tsx";
 import { cloneElement, isValidElement, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useStore, type StoreApi } from "zustand";
 import { SessionTitle } from "./title-view.tsx";
+import { TeamToggle } from "./team-view.tsx";
 import { fixedTitle } from "../../stores/project/projectbar.ts";
 import { createPortal } from "react-dom";
 import { agentMessage, draw, type FieldPlace, frameOwner, sessionBody, sessionEditors } from "../../stores/agents/session-frame-state.ts";
@@ -36,7 +37,7 @@ export function DraftHead({ project, openProject, machine }: { project: string; 
 
 type LineChanges = { additions: number; deletions: number } | null;
 
-interface SessionHeadProps {
+export interface SessionHeadProps {
   agent: string; title: string; folder: string; branch: string; cwd: string; machine: string; usage: SessionUsage | null;
   /// The project's colour, as in the sidebar; null outside a listed project.
   color: string | null;
@@ -66,7 +67,7 @@ export function SessionHead({ agent, title, folder, color, branch, persona, open
   const phone = useMobileLayout();
   const place = <small className={placed ? "aglocation placed" : "aglocation"} title={cwd}><span className="agfolder">{!phone && color && <span className="cc-pdot" style={{ background: color }} />}{openProject ? <Button look="plain" className="agproj" id="agproj" {...windowProps?.clicks} {...windowProps?.menu} onClick={openProject}>{folder}</Button> : <span id="agproj">{folder}</span>}<span id="agbranch">{branch}</span></span><span>@</span><MoveHere id="aghere" moveKey={moveKey} machine={machine} /><PersonaTag persona={persona} /></small>;
   const more = <Button look="quiet" small className="aghead-more" title="More" aria-label="More" aria-haspopup="menu" onClick={menu}><Icon name="more" size={16} /></Button>;
-  return <><HarnessIcon agent={agent} className="dapp dcoderav" /><span className="tt">{!phone && <>{place}<span className="agsep" aria-hidden="true">/</span></>}<SessionTitle sessionKey={moveKey} title={title} save={fixedTitle(title) ? null : saveTitle} />{phone && place}</span>{!phone && more}<SessionHeaderSlot machine={machineId} session={session} />{usage && (phone ? <PhoneUsage usage={usage} /> : <HeadUsage usage={usage} placed={placed} />)}{!!(changes?.additions || changes?.deletions) && <Button look="quiet" small className="aghead-diff" aria-label="Show changes" onClick={showChanges}><LineCounts changes={changes} /></Button>}<span id="agstate"><FieldControl slot="state" /></span><span id="agedit" className="agedit"><SessionEditors /></span>{phone && more}</>;
+  return <><HarnessIcon agent={agent} className="dapp dcoderav" /><span className="tt">{!phone && <>{place}<span className="agsep" aria-hidden="true">/</span></>}<SessionTitle sessionKey={moveKey} title={title} save={fixedTitle(title) ? null : saveTitle} />{phone && place}</span>{!phone && more}<SessionHeaderSlot machine={machineId} session={session} />{usage && (phone ? <PhoneUsage usage={usage} /> : <HeadUsage usage={usage} placed={placed} />)}{!!(changes?.additions || changes?.deletions) && <Button look="quiet" small className="aghead-diff" aria-label="Show changes" onClick={showChanges}><LineCounts changes={changes} /></Button>}<span id="agstate"><FieldControl slot="state" /></span><span id="agedit" className="agedit"><SessionEditors /></span>{!phone && <TeamToggle machine={machineId} session={session} />}{phone && more}</>;
 }
 
 /// A session's usage in a phone's header: a meter of the context, then the tokens and the spend.

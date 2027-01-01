@@ -46,6 +46,12 @@ export interface TimelineTurn {
   questions: TimelineQuestion[];
   steers: TimelineSteer[];
   reply: string;
+  /// The root of the family, for a turn of an agent-started session.
+  root: string | null;
+  /// What each call in `tools` did, in the same order.
+  tool_works: readonly ("edit" | "run" | "read" | "other")[];
+  /// What other sessions sent into this turn, seconds after `at`.
+  messages: readonly { at: number; from: string; text: string }[];
 }
 
 export interface TimelineOutdatedMachine {

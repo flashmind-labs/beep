@@ -8,6 +8,7 @@ import { sessionKey } from "../../stores/agents/conversation-state.ts";
 import { type AgentReturn, S, changeListeners } from "../../stores/bar/core.ts";
 import type { ChatBody } from "../../ui/turn.ts";
 import { type AgentQuestion, type AgentRow, type AgentPage, type OpenAgent, AG, AGENT_ACTIVE, canTakeOver, openModes } from "../../stores/agents/agents-state.ts";
+import type { Resume } from "../../stores/agents/agentqueue.ts";
 import { setFirstMessage } from "../../stores/agents/open-page.ts";
 import { isNativeSession } from "../../stores/agents/native-session-state.ts";
 import { isStarting } from "../../stores/agents/starting-state.ts";
@@ -105,6 +106,14 @@ export function questionKey(q: AgentQuestion, session: OpenAgent) {
 
 /// The model and thinking an ended session resumes with, by session id.
 export const resumePicks = new Map<string, SessionPick>();
+
+/// What resumes the ended session `o` names.
+export function resumeFor(o: OpenAgent): Resume {
+  const pick = resumePicks.get(o.session);
+  const configure = pick && (pick.model || pick.effort || pick.fast !== null) ? { model: pick.model || null, effort: pick.effort, fast: pick.fast } : null;
+
+  return { model: o.agent === "codex" ? configure?.model ?? null : null, pick: configure };
+}
 /// The harness, model and thinking a chat goes on with at its next message,
 /// by session id, when it was not its own harness. The one place it is kept.
 export const continuePicks = new Map<string, ContinuePick>();

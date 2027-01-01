@@ -1,61 +1,95 @@
 // The family of the open session's page, asked when the page opens and again
 // for a machine whose member rows change. One page is open, so one is kept.
+import { createStore } from "zustand";
 import { invoke } from "../../ui/tauri.ts";
+import type { TimelineTurn } from "../timeline/timeline-state.ts";
 import { AG, type AgentPage, type AgentSession, type OpenAgent } from "./agents-state.ts";
-import { familyAgents, familyRoot, memberChanged, mergeFamily, type FamilyMember, type FamilyRoot } from "./family-state.ts";
+import { familyAnswer, familyOf, familyRoot, hasTeam, memberChanged, mergeFamily, type FamilyMember, type FamilyRoot } from "./family-state.ts";
 import { isNativeSession } from "./native-session-state.ts";
 import { sessions, sessionsRead } from "./sessions.ts";
 
-interface Family {
+export interface Family {
   open: OpenAgent;
   root: FamilyRoot;
   agents: FamilyMember[];
-  /// The live rows last looked at.
-  seen: AgentSession[];
+  turns: TimelineTurn[];
+  more: boolean;
+  /// Unix seconds of the last answer: where a running turn's span ends.
+  answeredAt: number;
+  /// The live rows and kept members of this family.
+  members: AgentSession[];
+  /// What the page shows.
+  view: "chat" | "team";
 }
 
-let family: Family | null = null;
+export const familyStore = createStore<Family | null>(() => null);
+
+/// The live rows last looked at.
+let seen: AgentSession[] = [];
 
 /// Called when an answer changed the kept members.
 export const familyRead = new Set<() => void>();
 
 /// The live rows and the kept members of the open page's family.
-export const familyRows = () => mergeFamily(sessions, family?.agents ?? []);
+export const familyRows = () => mergeFamily(sessions, familyStore.getState()?.agents ?? []);
 
 /// The kept members of `page`'s family, asking for them when the page is new.
 export function familyMembers(page: AgentPage): readonly FamilyMember[] {
   const open = AG.open;
   if (!open || isNativeSession(page.session.id)) return [];
 
-  if (family?.open !== open) {
-    family = { open, root: familyRoot(familyRows(), page.session), agents: [], seen: sessions };
-    void ask(family, null);
-  }
+  const family = familyStore.getState();
+  if (family?.open === open) return family.agents;
 
-  return family.agents;
+  const root = familyRoot(familyRows(), page.session);
+  seen = sessions;
+  familyStore.setState({ open, root, agents: [], turns: [], more: false, answeredAt: 0, members: familyOf(sessions, root), view: "chat" }, true);
+  void ask(open, null);
+
+  return [];
 }
 
-/// Asks the machines, or the one `machine`, for the family's members.
-async function ask(asked: Family, machine: string | null) {
-  let answer: unknown;
+/// Asks `machine` for the open family again, after something was sent there.
+export function refreshFamily(machine: string) {
+  const family = familyStore.getState();
+  if (family) void ask(family.open, machine);
+}
 
-  try { answer = await invoke("agent_family", { machineId: machine, session: asked.root.id }); }
+/// Asks the machines, or the one `machine`, for the family of the page `open`.
+async function ask(open: OpenAgent, machine: string | null) {
+  const root = familyStore.getState()?.root;
+  if (!root) return;
+  let value: unknown;
+
+  try { value = await invoke("agent_family", { machineId: machine, session: root.id }); }
   catch (e) { console.warn("family:", e); return; }
 
-  const agents = familyAgents(answer);
-  if (!agents || family !== asked) return;
+  const answer = familyAnswer(value), family = familyStore.getState();
+  if (!answer || family?.open !== open) return;
 
   // A machine that answers with nothing may just be away: what it said stays.
-  const answered = new Set(agents.map(row => row.machine_id));
-  asked.agents = [...asked.agents.filter(row => !answered.has(row.machine_id)), ...agents];
+  const answered = new Set([...answer.agents, ...answer.turns].map(row => row.machine_id));
+  const agents = [...family.agents.filter(row => !answered.has(row.machine_id)), ...answer.agents];
+  familyStore.setState({
+    agents,
+    turns: [...family.turns.filter(turn => !answered.has(turn.machine_id)), ...answer.turns],
+    more: machine === null ? answer.more : family.more || answer.more,
+    answeredAt: Math.floor(Date.now() / 1000),
+    members: familyOf(mergeFamily(sessions, agents), root),
+  });
   for (const f of familyRead) f();
 }
 
 sessionsRead.add(() => {
-  // Another page is open now, or none: this one's family is dropped.
-  if (family && family.open !== AG.open) family = null;
+  const family = familyStore.getState();
   if (!family) return;
-  const changed = memberChanged(family.seen, sessions, family.root);
-  family.seen = sessions;
-  for (const machine of changed) void ask(family, machine);
+  // Another page is open now, or none: this one's family is dropped.
+  if (family.open !== AG.open) { familyStore.setState(null, true); return; }
+
+  const team = hasTeam(family.members, family.turns, family.root);
+  const changed = memberChanged(seen, sessions, family.root, team);
+  seen = sessions;
+  const members = familyOf(mergeFamily(sessions, family.agents), family.root);
+  if (JSON.stringify(members) !== JSON.stringify(family.members)) familyStore.setState({ members });
+  for (const machine of changed) void ask(family.open, machine);
 });
