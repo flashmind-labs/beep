@@ -176,11 +176,11 @@ test("⇧⌘E hides the left panel completely on Home and in sessions, with a he
   await expect(side).toBeVisible();
 });
 
-test("the rail lists what a chat started under it: what runs or asks always, the rest while the chat is open", async ({ page }) => {
+test("the rail lists what a chat started under it: what runs or asks always, a finished one only while it is open", async ({ page }) => {
   const lead = exampleSession({ id: "lead", title: "Lead chat", status: "idle", question: null });
   const parent = { machine_id: lead.machine_id, id: lead.id, key: "", independent: false, root: lead.id, root_machine_id: lead.machine_id };
   const child = (id: string, title: string, status: string) => ({ ...lead, id, title, status, parent });
-  const working = child("working", "Working child", "working"), asking = child("asking", "Asking child", "asking"), done = child("done", "Finished child", "ended");
+  const working = child("working", "Working child", "working"), asking = child("asking", "Asking child", "asking"), done = { ...child("done", "Finished child", "ended"), started_at: 0, last_activity: 0 };
   const project = { name: projectName, url: "https://example.test/example/widget", machine_id: lead.machine_id, machine_name: lead.machine_name, folder: lead.cwd, cloned: true };
   const other = { ...lead, id: "other", title: "Other chat", started_at: 1 };
   const home = { machines: [], projects: [project], running: [lead, other].map(row => ({ ...row, kind: "agent" })), needs_you: [] };
@@ -198,13 +198,14 @@ test("the rail lists what a chat started under it: what runs or asks always, the
   await expect(rail.locator(".rail-scroll > h4 .n")).toHaveText(["2"]);
 
   await rail.locator(".pj-li").filter({ hasText: "Lead chat" }).click();
-  await expect(kids).toHaveText(["Working child", "Asking child", "Finished child"]);
+  await expect(kids).toHaveText(["Working child", "Asking child"]);
 
-  // The finished rows stay while the family is asked again for a child's page.
+  // The open one stays while the family is asked again for its page.
   await page.evaluate(() => window.__navigation.hold("agent_family"));
-  await rail.locator(".pj-li.kid").filter({ hasText: "Finished child" }).click();
+  await page.evaluate(agent => window.__navigation.open({ agent }), done);
   await expect(rail.locator('.pj-li[aria-current="true"] .t b')).toHaveText("Finished child");
   await expect(kids).toHaveCount(3);
+  await expect(rail.locator(".pj-li.kid").filter({ hasText: "Finished child" })).not.toContainText(/\d d/);
   await expect(rows.first()).toHaveText("Lead chat");
   await page.evaluate(() => window.__navigation.release("agent_family"));
 

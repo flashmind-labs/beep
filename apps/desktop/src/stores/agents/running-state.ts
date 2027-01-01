@@ -68,7 +68,10 @@ export const sessionIdle = (row: Pick<RunningAgent, "status" | "subagents">) => 
 
 /// Idle sessions show how long ago they were last active.
 export function runningWhen(r: Parameters<typeof runningAt>[0]) {
-  const time = formatAgo(runningAt(r), "short");
+  const at = runningAt(r);
+  // A kept member of a finished family may carry no time.
+  if (!at) return "";
+  const time = formatAgo(at, "short");
   if (r.status !== "idle" || activelyWorking(r) || time === "now") return time;
   return `${tight(time)} ago`;
 }

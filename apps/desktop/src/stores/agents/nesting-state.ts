@@ -54,8 +54,8 @@ export function hides(rows: readonly { machine_id: string; id: string; status: s
 type Placeable = Pick<AgentSession, "machine_id" | "id" | "status" | "started_at"> & Started;
 
 /// What the left panel lists under each of `chats`, by the chat's `runningKey`: the sessions of
-/// `started` that it started, and those they started, that run or ask. While the session `open`
-/// is the chat or one of these, all of them.
+/// `started` that it started, and those they started, that run or ask, and the session `open`.
+/// A finished one leaves the list.
 export function subitems(chats: readonly Placeable[], started: readonly AgentSession[], open: string | null): Map<string, Nested[]> {
   const isChat = new Set(chats.map(runningKey)), known = new Set(started.map(runningKey));
   // A chat the sessions do not list still heads what it started.
@@ -73,9 +73,8 @@ export function subitems(chats: readonly Placeable[], started: readonly AgentSes
   for (const [head, ...rest] of trees) {
     const key = runningKey(head.row);
     if (!isChat.has(key)) continue;
-    const all = [head, ...rest].some(n => runningKey(n.row) === open);
     const shown = rest.filter((n): n is Nested => "agent" in n.row && !isChat.has(runningKey(n.row))
-      && (all || n.row.status === "asking" || sessionRuns(n.row)));
+      && (runningKey(n.row) === open || n.row.status === "asking" || sessionRuns(n.row)));
     if (shown.length) under.set(key, shown);
   }
 

@@ -191,7 +191,7 @@ const RailPastRow = memo(function RailPastRow({ session, current }: { session: A
   return <Row picked={current ? key : null} nav={false} openTile={noopTile} item={{
     key, chat: session, lead: <HarnessIcon agent={session.agent} />, title: session.title || agentName(session.agent),
     mark: <PersonaTag persona={session.persona} />, sub: null,
-    right: formatAgo(session.last_activity, "short"),
+    right: session.last_activity ? formatAgo(session.last_activity, "short") : "",
     open: () => go("pane", { agent: session }),
     menu: event => void sessionMenu(event, session, picked => go("pane", { agent: picked }), true),
   }} />;
