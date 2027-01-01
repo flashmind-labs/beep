@@ -4,7 +4,7 @@
 //! parent's transcript moves with the child. A machine from before it served
 //! its list to a node is read when a transcript is, as `Views::of` does.
 
-use super::links::{Following, Links, PENDING_FOR, RemoteKid, Views};
+use super::links::{Following, Links, NO_AGENT, PENDING_FOR, RemoteKid, Views};
 use super::peer::fetch_view;
 use crate::agents::{child_view::ChildView, session::NODE_STOPPED};
 use crate::logs::unix_now;
@@ -171,12 +171,15 @@ pub(super) fn hear(sessions: &[SessionInfo], kids: &[RemoteKid], views: &Views) 
         let Some(row) = row else {
             // One its machine lists no more, such as a child that stayed
             // closed over a restart: only reading it says how it stands.
-            heard.push(Heard {
-                kid: kid.clone(),
-                changed: false,
-                settled: true,
-                ended: true,
-            });
+            // One being adopted is not its machine's child yet.
+            if !kid.adopting {
+                heard.push(Heard {
+                    kid: kid.clone(),
+                    changed: false,
+                    settled: true,
+                    ended: true,
+                });
+            }
             continue;
         };
         let mut view = ChildView::of(row, &kid.id).named(&kid.name);
@@ -261,6 +264,7 @@ pub(super) fn settle_adopting(
 async fn read_again(mesh: &Mesh, views: &Views, kid: &RemoteKid) -> bool {
     let view = match fetch_view(mesh, &kid.parent, kid).await {
         Ok(view) => view.named(&kid.name),
+        Err(e) if e.starts_with(NO_AGENT) => return true,
         Err(e) => {
             // The machine may be going down: its next push or its return
             // says how the child stands.

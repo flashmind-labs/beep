@@ -664,10 +664,7 @@ impl Processes {
         }
 
         match &self.docker {
-            Some(docker) => docker
-                .temporary_ids()
-                .await
-                .is_ok_and(|ids| !ids.is_empty()),
+            Some(docker) => !docker.temporary_ids().await.is_ok_and(|ids| ids.is_empty()),
             None => false,
         }
     }
