@@ -1,14 +1,16 @@
-import { useState, type FormEvent, type KeyboardEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { useStore } from "zustand";
 import { sendOnce } from "../../stores/agents/agentsend.ts";
 import { AG, AGENT_ACTIVE } from "../../stores/agents/agents-state.ts";
 import { openOf } from "../../stores/agents/conversation-state.ts";
 import { familyStore, refreshFamily, showsAgents, type Family } from "../../stores/agents/family.ts";
-import { agentsLayout, type AgentLane, type AgentsLayout, type AgentMessage } from "../../stores/agents/family-state.ts";
+import { agentRows, agentsLayout, type AgentLane, type AgentRow, type AgentsLayout, type AgentMessage } from "../../stores/agents/family-state.ts";
+import { buildAxis, fitAxis, ROW_HEIGHT, type TimelineTurn } from "../../stores/timeline/timeline-state.ts";
 import { Segmented } from "../../ui/aria-kit.tsx";
 import { tokenCount } from "../../ui/format.ts";
 import { Button, EmptyPanel, NO_AUTO, Picker } from "../../ui/kit.tsx";
 import { sessionProject } from "../project/sessionproject.ts";
+import { TimelineCanvas } from "../timeline/timeline-canvas.tsx";
 import { openSession, resumeFor } from "./open-state.ts";
 
 const VIEWS = [{ id: "chat", label: "Chat" }, { id: "agents", label: "Agents" }] as const;
@@ -31,12 +33,16 @@ export function AgentsSlot({ machine, session }: { machine: string; session: str
 
 type Picked = { kind: "message"; key: string } | { kind: "lane"; id: string } | null;
 
-// The graph in the SVG's own units.
-const NAMES = 170, WIDTH = 1120, PLOT = WIDTH - NAMES - 12, LANE = 72, TOP = 50;
-const laneY = (lane: number) => TOP + lane * LANE;
 /// Lanes take these colors in turn.
 const HUES = 4;
 const hue = (lane: number) => `hue${lane % HUES}`;
+/// The closest a pinch or Ctrl + scroll goes, in pixels per minute; a family
+/// short enough to fit near that goes `MIN_ZOOM_RANGE` times past fit-all.
+const MAX_PX_PER_MIN = 240, MIN_ZOOM_RANGE = 8;
+/// Room before and after a turn, and after the last one for a message's arc.
+const AXIS = { padSec: 2, trailing: 40 };
+/// The ruler and room for the canvas's scrollbar, above and below the rows.
+const AROUND_ROWS = 28 + 12;
 
 /// Time since the family's first turn: `m:ss`, or `h:mm:ss` from an hour on.
 function elapsed(seconds: number) {
@@ -67,7 +73,7 @@ function AgentsView({ family }: { family: Family }) {
       family.turns.length ? elapsed(agents.end - agents.start) : null, family.more ? "older turns not shown" : null,
     ].filter(Boolean).join(" · ")}</div>
     {family.turns.length === 0 ? <EmptyPanel text="Turns older than 30 days are not kept." /> : <>
-      <div className="agmap-scroll"><Graph agents={agents} picked={shown?.key ?? null} pickMessage={pickMessage} pickLane={pickLane} /></div>
+      <AgentsTimeline agents={agents} turns={family.turns} answeredAt={family.answeredAt} picked={shown?.key ?? null} pickMessage={pickMessage} pickLane={pickLane} />
       <div className="agmap-legend"><span className="edit">edit</span><span className="run">run</span><span className="read">read</span><span className="message">message</span><span>dashed = waiting, no tokens</span></div>
       <div className="agmap-below">
         <div className="agmap-list">{agents.messages.map(message => <Button look="plain" key={message.key} className="agmap-msg" aria-pressed={shown?.key === message.key} onClick={() => pickMessage(message)}>
@@ -101,40 +107,73 @@ function LaneDetail({ lane, open }: { lane: AgentLane; open: boolean }) {
   </>;
 }
 
-const onActivate = (act: () => void) => (event: KeyboardEvent) => {
-  if (event.key !== "Enter" && event.key !== " ") return;
-  event.preventDefault();
-  act();
-};
+interface AgentsTimelineProps {
+  agents: AgentsLayout;
+  turns: readonly TimelineTurn[];
+  answeredAt: number;
+  picked: string | null;
+  pickMessage(message: AgentMessage): void;
+  pickLane(lane: AgentLane): void;
+}
 
-function Graph({ agents, picked, pickMessage, pickLane }: { agents: AgentsLayout; picked: string | null; pickMessage(message: AgentMessage): void; pickLane(lane: AgentLane): void }) {
-  const x = (at: number) => NAMES + (at - agents.start) / (agents.end - agents.start) * PLOT;
-  const height = agents.lanes.length * LANE + 32;
+/// The family on the Timeline's canvas: a row per agent, and an arc per message between two.
+function AgentsTimeline({ agents, turns, answeredAt, picked, pickMessage, pickLane }: AgentsTimelineProps) {
+  /// Pixels per minute; null shows everything.
+  const [chosen, setChosen] = useState<number | null>(null);
+  const [width, setWidth] = useState(720);
+  const [unfolded, setUnfolded] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
 
-  return <svg className="agmap-graph" viewBox={`0 0 ${WIDTH} ${height}`} role="group" aria-label="Agent timeline">
-    {[0, 1, 2, 3, 4, 5, 6].map(step => {
-      const at = agents.start + (agents.end - agents.start) * step / 6;
-      return <g key={step} aria-hidden="true"><line className="grid" x1={x(at)} x2={x(at)} y1={22} y2={height - 20} /><text x={x(at)} y={14} textAnchor={step === 6 ? "end" : "start"}>{elapsed(Math.round(at - agents.start))}</text></g>;
-    })}
-    {agents.lanes.map((lane, i) => {
-      const y = laneY(i), project = otherProject(lane);
-      return <g key={lane.id} className={hue(i)}>
-        <g className="lane" role="button" tabIndex={0} aria-label={lane.name} onClick={() => pickLane(lane)} onKeyDown={onActivate(() => pickLane(lane))}>
-          <rect className="area" x={0} y={y - 18} width={NAMES - 10} height={40} />
-          <circle cx={10} cy={y - 5} r={4} />
-          <text className="name" x={22} y={y}>{lane.name.length > 18 ? `${lane.name.slice(0, 17)}…` : lane.name}</text>
-          <text x={22} y={y + 16}>{[lane.tokens === null ? null : `${tokenCount(lane.tokens)} tok`, project].filter(Boolean).join(" · ")}</text>
-        </g>
-        <line className="idle" x1={NAMES} x2={NAMES + PLOT} y1={y} y2={y} />
-        {lane.spans.map(span => <g key={span.from} onClick={() => pickLane(lane)}>
-          <rect className="span" x={x(span.from)} y={y - 16} width={Math.max(4, x(span.to) - x(span.from))} height={32} rx={6} />
-          {span.ticks.map((tick, k) => <rect key={k} className={`tick ${tick.work}`} x={Math.min(x(tick.at), x(span.to) - 5) + 1} y={y - 10} width={3} height={20} rx={1.5} />)}
-        </g>)}
-      </g>;
-    })}
+  const fit = useMemo(() => fitAxis(turns, answeredAt, width, AXIS), [turns, answeredAt, width]);
+  const max = Math.max(MAX_PX_PER_MIN, fit.pxPerMin * MIN_ZOOM_RANGE);
+  const pxPerMin = chosen === null ? fit.pxPerMin : Math.min(max, Math.max(fit.pxPerMin, chosen));
+  const axis = useMemo(() => buildAxis(turns, pxPerMin, answeredAt, answeredAt * 1000, {
+    ...AXIS, gapWidth: fit.gapWidth, minBandWidth: fit.minBandWidth, minWidth: width, minTickSpacing: 64,
+    origin: agents.start, tickLabel: sec => elapsed(Math.round(sec - agents.start)),
+  }), [turns, pxPerMin, answeredAt, fit, width, agents.start]);
+
+  const rows = agentRows(agents.lanes, unfolded);
+  const height = rows.length * ROW_HEIGHT;
+  /// The middle of a lane's row; a folded lane is at the fold's.
+  const laneY = (lane: number) => {
+    const own = rows.findIndex(row => row.kind === "lane" && row.lane === lane);
+    const row = own < 0 ? rows.findIndex(row => row.kind === "fold") : own;
+    return row * ROW_HEIGHT + ROW_HEIGHT / 2;
+  };
+
+  const label = (row: AgentRow) => {
+    if (row.kind === "fold") {
+      return <button key="fold" type="button" className="htl-srow agfold" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)}>
+        {row.count} agents with no recorded turns
+      </button>;
+    }
+
+    const lane = agents.lanes[row.lane], used = [lane.tokens === null ? null : `${tokenCount(lane.tokens)} tok`, otherProject(lane)].filter(Boolean).join(" · ");
+    return <button key={lane.id} type="button" className={`htl-srow ${hue(row.lane)}`} aria-label={lane.name} onClick={() => pickLane(lane)}>
+      <span className="htl-sbar" />
+      <span className="htl-sinfo"><span className="htl-stitle">{lane.name}</span>{used && <span className="htl-smeta">{used}</span>}</span>
+    </button>;
+  };
+
+  const track = (row: AgentRow) => {
+    if (row.kind === "fold") return <div key="fold" className="htl-track" />;
+
+    const lane = agents.lanes[row.lane];
+    return <div key={lane.id} className={`htl-track ${hue(row.lane)}`}>
+      <div className="agidle" />
+      {lane.spans.map(span => {
+        const left = axis.xAt(span.from), spanWidth = Math.max(4, axis.xAt(span.to) - left);
+        return <div key={span.from} className="htl-turn agspan" style={{ left, width: spanWidth }} onClick={() => pickLane(lane)}>
+          {span.ticks.map((tick, k) => <i key={k} className={`agtick ${tick.work}`} style={{ left: Math.max(0, Math.min(axis.xAt(tick.at) - left, spanWidth - 5)) }} />)}
+        </div>;
+      })}
+    </div>;
+  };
+
+  const arcs = <svg className="agarcs" width={axis.totalWidth} height={height}>
     {agents.messages.map(message => {
       if (message.from === null) return null;
-      const at = x(message.at), from = laneY(message.from), to = laneY(message.to);
+      const at = axis.xAt(message.at), from = laneY(message.from), to = laneY(message.to);
       const path = `M${at} ${from} C${at + 34} ${from} ${at + 34} ${to} ${at} ${to}`;
 
       return <g key={message.key} className={`${hue(message.from)}${picked === message.key ? " on" : ""}`} onClick={() => pickMessage(message)}>
@@ -142,6 +181,20 @@ function Graph({ agents, picked, pickMessage, pickLane }: { agents: AgentsLayout
       </g>;
     })}
   </svg>;
+
+  return <div className="agtime" role="group" aria-label="Agent timeline" style={{ height: height + AROUND_ROWS }}>
+    <TimelineCanvas
+      axis={{ ...axis, nowX: null }}
+      rows={rows}
+      wrapRef={wrapRef}
+      onWidth={setWidth}
+      zoom={{ pxPerMin, min: fit.pxPerMin, max, set: next => setChosen(next > fit.pxPerMin ? next : null) }}
+      corner={<span>Agent</span>}
+      label={label}
+      track={track}
+      overlay={arcs}
+    />
+  </div>;
 }
 
 /// A message sent from the box that the turn log does not show yet.

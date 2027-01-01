@@ -161,16 +161,39 @@ export interface HorizontalTimelineLayout {
   counts: TimelineCounts;
 }
 
-export interface VisibleRowsSlice {
+export interface VisibleRowsSlice<Row> {
   startIndex: number;
   offsetTop: number;
-  rows: TimelineSessionRow[];
+  rows: Row[];
 }
+
+/// How the time axis is cut and labeled; the defaults are the Timeline's.
+export interface AxisShape {
+  /// Seconds of room before and after each turn.
+  padSec: number;
+  minBandWidth: number;
+  gapWidth: number;
+  /// Pixels after the last band.
+  trailing: number;
+  minWidth: number;
+  /// Ticks fall at whole steps after this second; earlier ones are left out.
+  origin: number;
+  /// A tick's label; null shows the clock and the day.
+  tickLabel: ((sec: number) => string) | null;
+  /// A tick closer than this to the one before it is left out.
+  minTickSpacing: number;
+}
+
+const AXIS_SHAPE: AxisShape = {
+  padSec: 120, minBandWidth: 96, gapWidth: 84, trailing: 168, minWidth: 600, origin: 0, tickLabel: null, minTickSpacing: 0,
+};
+const AXIS_LEAD = 24;
+/// Seconds between ticks; the first that is at least `TICK_SPACING` pixels wide is used.
+const TICK_STEPS = [1, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600];
+const TICK_SPACING = 85;
 
 export const ROW_HEIGHT = 44;
 const QUIET_SEC = 45 * 60;
-const GAP_WIDTH = 84;
-const MIN_BAND_WIDTH = 96;
 const MIN_BAR_WIDTH = 124;
 const HARD_MIN_BAR_WIDTH = 28;
 const MAX_HELD_TURNS = 2500;
@@ -298,10 +321,11 @@ function formatQuietGap(gapSec: number): string {
   return `${days} d quiet`;
 }
 
-function formatClock(sec: number): string {
+function formatClock(sec: number, seconds = false): string {
   return new Date(sec * 1000).toLocaleTimeString([], {
     hour: "2-digit",
     minute: "2-digit",
+    second: seconds ? "2-digit" : undefined,
     hour12: false,
   });
 }
@@ -339,13 +363,12 @@ function statePriority(state: SessionRowState): number {
   }
 }
 
-/// Builds a piecewise horizontal time axis where active clusters scale at `pxPerMin`
-/// and quiet stretches >= 45 min collapse into compact `GAP_WIDTH` bands.
-function buildAxis(turns: readonly TimelineTurn[], pxPerMin: number, nowSec: number, nowMs: number) {
+/// The stretches with turns; quiet ones of `QUIET_SEC` or more part them.
+function clusterTurns(turns: readonly TimelineTurn[], nowSec: number, padSec: number) {
   const intervals = turns
     .map(t => {
       const end = t.ended_at === null ? Math.max(nowSec, t.at) : Math.max(t.ended_at, t.at);
-      return [t.at - 120, end + 120] as const;
+      return [t.at - padSec, end + padSec] as const;
     })
     .sort((a, b) => a[0] - b[0]);
 
@@ -363,11 +386,43 @@ function buildAxis(turns: readonly TimelineTurn[], pxPerMin: number, nowSec: num
   if (clusters.length) {
     const rightmost = clusters[clusters.length - 1];
     if (nowSec > rightmost.endSec && nowSec - rightmost.endSec < QUIET_SEC) {
-      rightmost.endSec = nowSec + 60;
+      rightmost.endSec = nowSec + Math.min(60, padSec);
     }
   }
 
-  let x = 24;
+  return clusters;
+}
+
+const bandMinutes = (cluster: { startSec: number; endSec: number }) => Math.max(1, (cluster.endSec - cluster.startSec) / 60);
+
+/// The axis that shows all of `turns` in `width` pixels: its scale and its
+/// shape, with breaks and short bands narrowed when there are many.
+export function fitAxis(turns: readonly TimelineTurn[], nowSec: number, width: number, shape: Pick<AxisShape, "padSec" | "trailing">) {
+  const clusters = clusterTurns(turns, nowSec, shape.padSec);
+  const gaps = Math.max(0, clusters.length - 1);
+  const gapWidth = Math.min(AXIS_SHAPE.gapWidth, Math.floor(width * 0.4 / Math.max(1, gaps)));
+  const minBandWidth = Math.min(24, Math.floor(width * 0.4 / Math.max(1, clusters.length)));
+  // A pixel per band is room for rounding.
+  const room = width - AXIS_LEAD - shape.trailing - gaps * gapWidth - clusters.length;
+  let low = 0, high = Math.max(1, room);
+
+  for (let step = 0; step < 40; step++) {
+    const pxPerMin = (low + high) / 2;
+    const used = clusters.reduce((sum, cluster) => sum + Math.max(minBandWidth, bandMinutes(cluster) * pxPerMin), 0);
+    if (used > room) high = pxPerMin;
+    else low = pxPerMin;
+  }
+
+  return { pxPerMin: low, gapWidth, minBandWidth };
+}
+
+/// Builds a piecewise horizontal time axis where active clusters scale at `pxPerMin`
+/// and quiet stretches >= 45 min collapse into compact break bands.
+export function buildAxis(turns: readonly TimelineTurn[], pxPerMin: number, nowSec: number, nowMs: number, changed: Partial<AxisShape> = {}) {
+  const shape = { ...AXIS_SHAPE, ...changed };
+  const clusters = clusterTurns(turns, nowSec, shape.padSec);
+
+  let x = AXIS_LEAD;
   const bands: AxisBand[] = [];
   const gaps: AxisGap[] = [];
 
@@ -378,18 +433,17 @@ function buildAxis(turns: readonly TimelineTurn[], pxPerMin: number, nowSec: num
       gaps.push({
         key: `gap:${idx}`,
         x,
-        width: GAP_WIDTH,
+        width: shape.gapWidth,
         label: formatQuietGap(gapSec),
       });
-      x += GAP_WIDTH;
+      x += shape.gapWidth;
     }
-    const spanMin = Math.max(1, (c.endSec - c.startSec) / 60);
-    const width = Math.max(MIN_BAND_WIDTH, Math.round(spanMin * pxPerMin));
+    const width = Math.max(shape.minBandWidth, Math.round(bandMinutes(c) * pxPerMin));
     bands.push({ startSec: c.startSec, endSec: c.endSec, x, width });
     x += width;
   });
 
-  const totalWidth = Math.max(600, Math.round(x + 168));
+  const totalWidth = Math.max(shape.minWidth, Math.round(x + shape.trailing));
 
   const xAt = (sec: number): number => {
     for (const b of bands) {
@@ -399,25 +453,27 @@ function buildAxis(turns: readonly TimelineTurn[], pxPerMin: number, nowSec: num
       }
     }
     const last = bands[bands.length - 1];
-    return last ? last.x + last.width : 24;
+    return last ? last.x + last.width : AXIS_LEAD;
   };
 
-  const stepMin = pxPerMin >= 16 ? 5 : pxPerMin >= 10 ? 10 : 15;
-  const stepSec = stepMin * 60;
+  const stepSec = TICK_STEPS.find(step => step / 60 * pxPerMin >= TICK_SPACING) ?? TICK_STEPS[TICK_STEPS.length - 1];
   const ticks: AxisTick[] = [];
   let prevDay = "";
+  let prevX = -Infinity;
 
   for (const b of bands) {
-    const first = Math.ceil(b.startSec / stepSec) * stepSec;
+    const first = shape.origin + Math.ceil((Math.max(b.startSec, shape.origin) - shape.origin) / stepSec) * stepSec;
     for (let ts = first; ts <= b.endSec; ts += stepSec) {
       const tx = xAt(ts);
-      const day = dayHeading(ts, nowMs);
+      if (tx - prevX < shape.minTickSpacing) continue;
+      prevX = tx;
+      const day = shape.tickLabel ? "" : dayHeading(ts, nowMs);
       const showDay = day !== prevDay;
       prevDay = day;
       ticks.push({
         key: `tick:${ts}`,
         x: tx,
-        label: formatClock(ts),
+        label: shape.tickLabel ? shape.tickLabel(ts) : formatClock(ts, stepSec < 60),
         day: showDay ? day : null,
       });
     }
@@ -603,24 +659,44 @@ export function layoutHorizontalTimeline(input: TimelineLayoutInput): Horizontal
   };
 }
 
-/// Slices only the session rows near the vertical viewport so hundreds of sessions stay smooth.
-export function visibleSessionRows(
-  layout: HorizontalTimelineLayout,
+/// A place on an axis that holds at any scale: how far into which band, and
+/// the pixels past it (a break does not scale).
+export interface AxisAnchor {
+  band: number;
+  fraction: number;
+  extra: number;
+}
+
+export function anchorAt(bands: readonly AxisBand[], x: number): AxisAnchor {
+  const band = Math.max(0, bands.findLastIndex(b => b.x <= x));
+  const { x: left, width } = bands[band] ?? { x: 0, width: 1 };
+  const fraction = Math.min(1, Math.max(0, (x - left) / width));
+
+  return { band, fraction, extra: x - left - fraction * width };
+}
+
+export function anchorX(bands: readonly AxisBand[], anchor: AxisAnchor): number {
+  const band = bands[Math.min(anchor.band, bands.length - 1)];
+  return band ? band.x + anchor.fraction * band.width + anchor.extra : 0;
+}
+
+/// Slices only the rows near the vertical viewport so hundreds of sessions stay smooth.
+export function visibleRows<Row>(
+  rows: readonly Row[],
+  rowHeight: number,
   scrollTop: number,
   viewportHeight: number,
   overscanRows = 6,
-): VisibleRowsSlice {
-  if (!layout.rows.length) return { startIndex: 0, offsetTop: 0, rows: [] };
-  const rh = layout.rowHeight;
-  const startIndex = Math.max(0, Math.floor(scrollTop / rh) - overscanRows);
+): VisibleRowsSlice<Row> {
+  const startIndex = Math.max(0, Math.floor(scrollTop / rowHeight) - overscanRows);
   const endIndex = Math.min(
-    layout.rows.length,
-    Math.ceil((scrollTop + Math.max(viewportHeight, rh * 8)) / rh) + overscanRows,
+    rows.length,
+    Math.ceil((scrollTop + Math.max(viewportHeight, rowHeight * 8)) / rowHeight) + overscanRows,
   );
   return {
     startIndex,
-    offsetTop: startIndex * rh,
-    rows: layout.rows.slice(startIndex, endIndex),
+    offsetTop: startIndex * rowHeight,
+    rows: rows.slice(startIndex, endIndex),
   };
 }
 

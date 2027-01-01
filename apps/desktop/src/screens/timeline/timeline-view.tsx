@@ -4,7 +4,6 @@
 
 import {
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -23,8 +22,8 @@ import {
   setTimelineZoom,
   timelineStore,
 } from "../../parts/timeline/timeline-controller.ts";
+import { TimelineCanvas } from "../../parts/timeline/timeline-canvas.tsx";
 import {
-  visibleSessionRows,
   type TimelineBar,
   type TimelineSessionRow,
   type TimelineZoom,
@@ -32,6 +31,8 @@ import {
 import { Button, EmptyPanel, SkeletonRows, Spinner } from "../../ui/kit.tsx";
 
 const LOAD_OLDER_MARGIN = 120;
+/// How far a pinch or Ctrl + scroll takes the scale, in pixels per minute.
+const MIN_PX_PER_MIN = 1, MAX_PX_PER_MIN = 60;
 
 interface HoverTip {
   bar: TimelineBar;
@@ -52,12 +53,8 @@ export function HorizontalTimeline() {
   const store = useStore(timelineStore);
   const { turns, loading, loadingOlder, error, needsUpdate, filter, pxPerMin, split, selectedTurnKey } = store;
 
-  const leftRowsRef = useRef<HTMLDivElement | null>(null);
-  const rulerWrapRef = useRef<HTMLDivElement | null>(null);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
 
-  const [scrollTop, setScrollTop] = useState(0);
-  const [viewportH, setViewportH] = useState(320);
   const [hover, setHover] = useState<HoverTip | null>(null);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const scrolledInitially = useRef(false);
@@ -68,17 +65,10 @@ export function HorizontalTimeline() {
     [turns, selectedTurnKey, store.openSessionId, filter, pxPerMin, store.version],
   );
 
-  const slice = useMemo(
-    () => visibleSessionRows(layout, scrollTop, viewportH),
-    [layout, scrollTop, viewportH],
-  );
-
   const scrollToNow = useCallback(() => {
     const wrap = canvasWrapRef.current;
     if (!wrap) return;
-    const target = Math.max(0, layout.totalWidth - wrap.clientWidth);
-    wrap.scrollLeft = target;
-    if (rulerWrapRef.current) rulerWrapRef.current.scrollLeft = target;
+    wrap.scrollLeft = Math.max(0, layout.totalWidth - wrap.clientWidth);
   }, [layout.totalWidth]);
 
   useLayoutEffect(() => {
@@ -87,33 +77,10 @@ export function HorizontalTimeline() {
     scrollToNow();
   }, [turns.length, scrollToNow]);
 
-  useEffect(() => {
-    const el = canvasWrapRef.current;
-    if (!el) return;
-    setViewportH(el.clientHeight || 320);
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => setViewportH(el.clientHeight || 320));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [turns.length > 0]);
-
-  const onCanvasScroll = useCallback(() => {
-    const wrap = canvasWrapRef.current;
-    if (!wrap) return;
-    if (leftRowsRef.current) leftRowsRef.current.scrollTop = wrap.scrollTop;
-    if (rulerWrapRef.current) rulerWrapRef.current.scrollLeft = wrap.scrollLeft;
-    setScrollTop(wrap.scrollTop);
+  const onCanvasScroll = useCallback((wrap: HTMLDivElement) => {
     setHover(null);
     if (wrap.scrollLeft < LOAD_OLDER_MARGIN) {
       void loadOlderTimeline();
-    }
-  }, []);
-
-  const onLeftWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
-    const wrap = canvasWrapRef.current;
-    if (!wrap) return;
-    if (e.deltaY !== 0) {
-      wrap.scrollTop += e.deltaY;
     }
   }, []);
 
@@ -273,136 +240,93 @@ export function HorizontalTimeline() {
           />
         </div>
       ) : (
-        <div className="htl-body">
-          {/* Fixed non-scrolling left session column, synced vertically with the right canvas */}
-          <div className="htl-left" onWheel={onLeftWheel}>
-            <div className="htl-corner">
-              <span>Session</span>
-              <span>State</span>
-            </div>
-            <div className="htl-left-rows" ref={leftRowsRef}>
-              <div className="htl-left-inner" style={{ height: layout.totalHeight }}>
-                <div style={{ transform: `translateY(${slice.offsetTop}px)` }}>
-                  {slice.rows.map(row => (
-                    <button
-                      key={row.session}
-                      type="button"
-                      className={`htl-srow${row.open ? " open" : ""}${row.faint ? " faint" : ""}`}
-                      aria-current={row.open ? "true" : undefined}
-                      onClick={() => openTimelineTurn(row.newestTurn)}
-                    >
-                      <span className="htl-sbar" style={{ background: row.color }} />
-                      <span className="htl-sinfo">
-                        <span className="htl-stitle">{row.title}</span>
-                        <span className="htl-smeta">
-                          {[row.projectName, row.agent, row.machineName].filter(Boolean).join(" · ")}
-                        </span>
-                      </span>
-                      {row.stateLabel && (
-                        <span className={`htl-sbadge ${row.state}`}>{row.stateLabel}</span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Scrollable horizontal time canvas */}
-          <div className="htl-right">
-            <div className="htl-ruler-wrap" ref={rulerWrapRef} aria-hidden="true">
-              <div className="htl-ruler" style={{ width: layout.totalWidth }}>
-                {layout.ticks.map(t => (
-                  <span key={t.key} className="htl-tick" style={{ left: t.x }}>
-                    {t.day ? `${t.day} ${t.label}` : t.label}
-                  </span>
-                ))}
-                {layout.gaps.map(g => (
-                  <span key={g.key} className="htl-gap-pill" style={{ left: g.x + g.width / 2 }}>
-                    {g.label}
-                  </span>
-                ))}
-                <span className="htl-now-pill" style={{ left: layout.nowX }}>
-                  Now
+        <TimelineCanvas
+          axis={layout}
+          rows={layout.rows}
+          wrapRef={canvasWrapRef}
+          onScroll={onCanvasScroll}
+          zoom={{ pxPerMin, min: MIN_PX_PER_MIN, max: MAX_PX_PER_MIN, set: setTimelineZoom }}
+          corner={<><span>Session</span><span>State</span></>}
+          label={row => (
+            <button
+              key={row.session}
+              type="button"
+              className={`htl-srow${row.open ? " open" : ""}${row.faint ? " faint" : ""}`}
+              aria-current={row.open ? "true" : undefined}
+              onClick={() => openTimelineTurn(row.newestTurn)}
+            >
+              <span className="htl-sbar" style={{ background: row.color }} />
+              <span className="htl-sinfo">
+                <span className="htl-stitle">{row.title}</span>
+                <span className="htl-smeta">
+                  {[row.projectName, row.agent, row.machineName].filter(Boolean).join(" · ")}
                 </span>
-              </div>
+              </span>
+              {row.stateLabel && (
+                <span className={`htl-sbadge ${row.state}`}>{row.stateLabel}</span>
+              )}
+            </button>
+          )}
+          track={row => (
+            <div
+              key={row.session}
+              className={`htl-track${row.open ? " open" : ""}${row.faint ? " faint" : ""}`}
+            >
+              {row.baselineLeft !== null && (
+                <div
+                  className="htl-baseline"
+                  style={{
+                    left: row.baselineLeft,
+                    width: row.baselineWidth,
+                    background: row.color,
+                  }}
+                />
+              )}
+              {row.bars.map(bar => {
+                const focused = focusedKey === bar.key;
+                return (
+                  <button
+                    key={bar.key}
+                    type="button"
+                    className={`htl-turn${bar.selected ? " sel" : ""}${focused ? " focused" : ""}${bar.failed ? " failed" : ""}${bar.nonUser ? " auto" : ""}`}
+                    aria-current={bar.selected ? "true" : undefined}
+                    style={{
+                      left: bar.x,
+                      width: bar.width,
+                      "--bar-c": bar.failed ? "var(--err)" : row.color,
+                    } as CSSProperties}
+                    onClick={() => onSelectBar(bar)}
+                    onMouseEnter={e => onBarEnter(row, bar, e)}
+                    onMouseLeave={onBarLeave}
+                  >
+                    {bar.toolPcts.map((pct, idx) => (
+                      <i key={idx} className="htl-tick-mark" style={{ left: `${pct}%` }} />
+                    ))}
+                    {bar.waits.map((w, idx) => (
+                      <i
+                        key={idx}
+                        className="htl-wait-bar"
+                        style={{ left: `${w.leftPct}%`, width: `${w.widthPct}%` }}
+                      />
+                    ))}
+                    {bar.steerPcts.map((pct, idx) => (
+                      <i key={idx} className="htl-steer-dot" style={{ left: `${pct}%` }} />
+                    ))}
+                    {bar.running ? (
+                      <span className="htl-spin"><Spinner dot /></span>
+                    ) : (
+                      <span className={`htl-dot${bar.nonUser ? " hollow" : ""}`} />
+                    )}
+                    <span className="htl-lbl">{bar.label}</span>
+                    {bar.width >= 128 && bar.detail && (
+                      <span className="htl-meta">{bar.detail}</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
-
-            <div className="htl-canvas-wrap" ref={canvasWrapRef} onScroll={onCanvasScroll}>
-              <div className="htl-canvas" style={{ width: layout.totalWidth, height: layout.totalHeight }}>
-                {layout.ticks.map(t => (
-                  <div key={t.key} className="htl-gridv" style={{ left: t.x }} />
-                ))}
-                {layout.gaps.map(g => (
-                  <div key={g.key} className="htl-gapband" style={{ left: g.x, width: g.width }} />
-                ))}
-                <div className="htl-nowline" style={{ left: layout.nowX }} />
-
-                <div style={{ transform: `translateY(${slice.offsetTop}px)` }}>
-                  {slice.rows.map(row => (
-                    <div
-                      key={row.session}
-                      className={`htl-track${row.open ? " open" : ""}${row.faint ? " faint" : ""}`}
-                    >
-                      {row.baselineLeft !== null && (
-                        <div
-                          className="htl-baseline"
-                          style={{
-                            left: row.baselineLeft,
-                            width: row.baselineWidth,
-                            background: row.color,
-                          }}
-                        />
-                      )}
-                      {row.bars.map(bar => {
-                        const focused = focusedKey === bar.key;
-                        return (
-                          <button
-                            key={bar.key}
-                            type="button"
-                            className={`htl-turn${bar.selected ? " sel" : ""}${focused ? " focused" : ""}${bar.failed ? " failed" : ""}${bar.nonUser ? " auto" : ""}`}
-                            aria-current={bar.selected ? "true" : undefined}
-                            style={{
-                              left: bar.x,
-                              width: bar.width,
-                              "--bar-c": bar.failed ? "var(--err)" : row.color,
-                            } as CSSProperties}
-                            onClick={() => onSelectBar(bar)}
-                            onMouseEnter={e => onBarEnter(row, bar, e)}
-                            onMouseLeave={onBarLeave}
-                          >
-                            {bar.toolPcts.map((pct, idx) => (
-                              <i key={idx} className="htl-tick-mark" style={{ left: `${pct}%` }} />
-                            ))}
-                            {bar.waits.map((w, idx) => (
-                              <i
-                                key={idx}
-                                className="htl-wait-bar"
-                                style={{ left: `${w.leftPct}%`, width: `${w.widthPct}%` }}
-                              />
-                            ))}
-                            {bar.steerPcts.map((pct, idx) => (
-                              <i key={idx} className="htl-steer-dot" style={{ left: `${pct}%` }} />
-                            ))}
-                            {bar.running ? (
-                              <span className="htl-spin"><Spinner dot /></span>
-                            ) : (
-                              <span className={`htl-dot${bar.nonUser ? " hollow" : ""}`} />
-                            )}
-                            <span className="htl-lbl">{bar.label}</span>
-                            {bar.width >= 128 && bar.detail && (
-                              <span className="htl-meta">{bar.detail}</span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+          )}
+        />
       )}
 
       {layout.rows.length > 0 && (

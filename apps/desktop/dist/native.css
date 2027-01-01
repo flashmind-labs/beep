@@ -294,7 +294,7 @@ body:not(.mobile) .htl-gap-pill { position: absolute; top: 4px; transform: trans
 body:not(.mobile) .htl-now-pill { position: absolute; bottom: 4px; transform: translateX(-50%); padding: 1px 6px; border-radius: var(--radius-sm); background: var(--fg); color: var(--ink); font-family: var(--chrome); font-size: 10px; font-weight: 700 }
 
 body:not(.mobile) .htl-canvas-wrap { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin }
-body:not(.mobile) .htl-canvas { position: relative }
+body:not(.mobile) .htl-canvas { position: relative; user-select: none; -webkit-user-select: none }
 body:not(.mobile) .htl-gridv { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--border) 55%, transparent); pointer-events: none }
 body:not(.mobile) .htl-gapband { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--fg) 3%, transparent) 0 4px, transparent 4px 9px); border-inline: 1px dashed color-mix(in srgb, var(--border) 90%, transparent); pointer-events: none }
 body:not(.mobile) .htl-nowline { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--fg) 36%, transparent); pointer-events: none; z-index: 4 }
@@ -1004,29 +1004,24 @@ body:not(.mobile) .msteps { grid-column: 1 / -1; margin: 4px 0 2px; padding-left
 body:not(.mobile) .agshell > .agmap { position: absolute; inset: 0; z-index: 5; overflow: auto; padding: 14px 20px; background: var(--ink); font-size: 13px }
 body:not(.mobile) .agshell:has(> .agmap) > :not(.agmap) { visibility: hidden }
 body:not(.mobile) :is(.agmap-status, .agmap-legend, .agmap-used) { color: var(--muted); font-size: 12px }
-body:not(.mobile) .agmap-scroll { overflow-x: auto }
-body:not(.mobile) .agmap-graph { display: block; width: 100%; min-width: 760px }
-body:not(.mobile) .agmap-graph .hue0 { --hue: var(--warn) }
-body:not(.mobile) .agmap-graph .hue1 { --hue: var(--link) }
-body:not(.mobile) .agmap-graph .hue2 { --hue: var(--ok) }
-body:not(.mobile) .agmap-graph .hue3 { --hue: var(--err) }
-body:not(.mobile) .agmap-graph text { fill: var(--muted); font: 11px var(--mono) }
-body:not(.mobile) .agmap-graph text.name { fill: var(--fg); font: 600 13px var(--body) }
-body:not(.mobile) .agmap-graph g { cursor: pointer }
-body:not(.mobile) .agmap-graph .lane > circle { fill: var(--hue) }
-body:not(.mobile) .agmap-graph .lane:focus-visible { outline: 1px solid var(--accent) }
-body:not(.mobile) .agmap-graph .area { fill: transparent }
-body:not(.mobile) .agmap-graph .grid { stroke: var(--border) }
-body:not(.mobile) .agmap-graph .idle { stroke: var(--line); stroke-dasharray: 3 5 }
-body:not(.mobile) .agmap-graph .span { fill: var(--ink); stroke: var(--hue) }
-body:not(.mobile) .agmap-graph .tick { fill: var(--dim) }
-body:not(.mobile) .agmap-graph .tick.edit { fill: var(--err) }
-body:not(.mobile) .agmap-graph .tick.run { fill: var(--link) }
-body:not(.mobile) .agmap-graph .tick.read { fill: var(--ok) }
-body:not(.mobile) .agmap-graph .arc { fill: none; stroke: var(--hue); stroke-width: 1.5; opacity: .65 }
-body:not(.mobile) .agmap-graph .arc + circle { fill: var(--hue) }
-body:not(.mobile) .agmap-graph .on > .arc { stroke: var(--fg); stroke-width: 3; opacity: 1 }
-body:not(.mobile) .agmap-graph .hit { fill: none; stroke: transparent; stroke-width: 14 }
+body:not(.mobile) .agtime { display: flex; flex: none; margin-top: 8px; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden }
+body:not(.mobile) .agtime .hue0 { --hue: var(--warn) }
+body:not(.mobile) .agtime .hue1 { --hue: var(--link) }
+body:not(.mobile) .agtime .hue2 { --hue: var(--ok) }
+body:not(.mobile) .agtime .hue3 { --hue: var(--err) }
+body:not(.mobile) .agtime .htl-sbar { background: var(--hue) }
+body:not(.mobile) .htl-srow.agfold { color: var(--muted); font-size: 12px; cursor: pointer }
+body:not(.mobile) .agidle { position: absolute; inset: 50% 0 auto; border-top: 1px dashed var(--line) }
+body:not(.mobile) .htl-turn.agspan { --bar-c: var(--hue); padding: 0; background: var(--ink); cursor: pointer }
+body:not(.mobile) .agtick { position: absolute; top: 3px; bottom: 3px; width: 3px; border-radius: 1.5px; background: var(--dim) }
+body:not(.mobile) .agtick.edit { background: var(--err) }
+body:not(.mobile) .agtick.run { background: var(--link) }
+body:not(.mobile) .agtick.read { background: var(--ok) }
+body:not(.mobile) .agarcs { position: absolute; top: 0; left: 0; z-index: 7; overflow: visible; pointer-events: none }
+body:not(.mobile) .agarcs .arc { fill: none; stroke: var(--hue); stroke-width: 1.5; opacity: .65 }
+body:not(.mobile) .agarcs .arc + circle { fill: var(--hue); pointer-events: auto; cursor: pointer }
+body:not(.mobile) .agarcs .on > .arc { stroke: var(--fg); stroke-width: 3; opacity: 1 }
+body:not(.mobile) .agarcs .hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer }
 body:not(.mobile) .agmap-legend { display: flex; flex-wrap: wrap; gap: 16px; margin: 8px 0 14px }
 body:not(.mobile) .agmap-legend :is(.edit, .run, .read, .message)::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 5px; border-radius: 2px; background: var(--err) }
 body:not(.mobile) .agmap-legend .run::before { background: var(--link) }

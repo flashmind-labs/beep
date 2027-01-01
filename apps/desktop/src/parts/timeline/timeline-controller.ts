@@ -23,7 +23,6 @@ import {
   type TimelineProjectColor,
   type TimelineSplitMode,
   type TimelineTurn,
-  type TimelineZoom,
 } from "../../stores/timeline/timeline-state.ts";
 import { pageShown } from "../../ui/active.ts";
 import { reason } from "../../ui/format.ts";
@@ -51,7 +50,7 @@ export interface TimelineStoreState {
   selectedTurnKey: string | null;
   openSessionId: string | null;
   filter: TimelineFilterMode;
-  pxPerMin: TimelineZoom;
+  pxPerMin: number;
   split: TimelineSplitMode;
   /// Incremented when live projects or sessions change so project colors recompute.
   version: number;
@@ -111,7 +110,7 @@ export function setTimelineFilter(filter: TimelineFilterMode) {
   timelineStore.setState({ filter });
 }
 
-export function setTimelineZoom(pxPerMin: TimelineZoom) {
+export function setTimelineZoom(pxPerMin: number) {
   timelineStore.setState({ pxPerMin });
 }
 

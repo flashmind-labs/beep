@@ -151,7 +151,7 @@ export function agentsLayout(root: FamilyRoot, members: readonly AgentSession[],
       return { from: turn.at, to, ticks: turn.tools.map((offset, i) => ({ at: Math.min(to, turn.at + offset), work: turn.tool_works[i] ?? "other" })) };
     });
 
-    return { id, name: id === root.id ? "lead" : row?.title || own.at(-1)?.title || agent, agent, row, tokens: used?.tokens ?? null, turns: used?.turns ?? own.length, spans };
+    return { id, name: id === root.id ? "lead" : row?.title || own.at(-1)?.title || agent, agent, row, tokens: used?.tokens || null, turns: used?.turns ?? own.length, spans };
   });
 
   const laneOf = new Map(lanes.map((lane, i) => [lane.id, i]));
@@ -179,4 +179,17 @@ export function agentsLayout(root: FamilyRoot, members: readonly AgentSession[],
   const end = Math.max(start + 1, ...lanes.flatMap(lane => lane.spans.map(span => span.to)), ...messages.map(message => message.at));
 
   return { lanes, messages, start, end };
+}
+
+export type AgentRow = { kind: "lane"; lane: number } | { kind: "fold"; count: number };
+
+/// The timeline's rows: the lead and every lane with turns, then the others
+/// folded into one row, listed after it when `open`.
+export function agentRows(lanes: readonly AgentLane[], open: boolean): AgentRow[] {
+  const empty = lanes.flatMap((lane, i) => i > 0 && lane.spans.length === 0 ? [i] : []);
+  const folds = empty.length > 1;
+  const shown: AgentRow[] = lanes.flatMap((_, i) => folds && empty.includes(i) ? [] : [{ kind: "lane", lane: i }]);
+  if (!folds) return shown;
+
+  return [...shown, { kind: "fold", count: empty.length }, ...(open ? empty.map(lane => ({ kind: "lane" as const, lane })) : [])];
 }
