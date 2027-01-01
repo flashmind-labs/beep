@@ -11,7 +11,7 @@
 //! `untagged` find it by the strings Beep wrote then.
 
 #[cfg(feature = "host")]
-use crate::text::cut;
+use crate::text::{cut, cut_str};
 #[cfg(feature = "host")]
 use regex::Regex;
 #[cfg(feature = "host")]
@@ -212,6 +212,35 @@ pub(crate) fn join(parts: &[Part<'_>]) -> String {
         })
         .collect();
     written.join("\n")
+}
+
+/// `text` cut to at most `max` bytes for a log entry. The user's words get
+/// room first, and each context is cut to what is left and still closes: an
+/// unclosed one would read as the user's own words.
+#[cfg(feature = "host")]
+pub(crate) fn cut_prompt(text: &str, max: usize) -> String {
+    let mut parts = parts(text);
+    if text.len() <= max || !parts.iter().any(|part| matches!(part, Part::Context(_))) {
+        return cut(text, max);
+    }
+
+    let (contexts, others): (Vec<_>, Vec<_>) = parts
+        .iter()
+        .cloned()
+        .partition(|part| matches!(part, Part::Context(_)));
+    // Each context adds its tags and the line break that joins it.
+    let wrapper = context("").len() + 1;
+    let mut room = max.saturating_sub(join(&others).len() + contexts.len() * wrapper);
+
+    for part in &mut parts {
+        if let Part::Context(inner) = part {
+            *inner = cut_str(inner, room.min(MAX_CONTEXT));
+            room -= inner.len();
+        }
+    }
+    parts.retain(|part| !matches!(part, Part::Context("")));
+
+    cut(&join(&parts), max)
 }
 
 /// What was said to the agent, without Beep's context: the user's words and

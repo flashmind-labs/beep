@@ -589,7 +589,8 @@ impl Live {
         self.active_at = Some(Instant::now());
         self.info.last_activity = at;
         self.in_message = false;
-        self.turn_start = self.push_entry(EntryKind::User, cut(text, MAX_ENTRY));
+        self.turn_start =
+            self.push_entry(EntryKind::User, crate::tags::cut_prompt(text, MAX_ENTRY));
         if let Some(entry) = self.entry_mut(self.turn_start) {
             entry.sent_at = Some(at);
         }
@@ -630,7 +631,7 @@ impl Live {
         self.active_at = Some(Instant::now());
         self.info.last_activity = now;
         self.in_message = false;
-        self.push_entry(EntryKind::User, cut(text, MAX_ENTRY));
+        self.push_entry(EntryKind::User, crate::tags::cut_prompt(text, MAX_ENTRY));
         if let Some(at) = self.recorded_turn() {
             self.timeline.steered(&self.info.id, at, now, text);
         }

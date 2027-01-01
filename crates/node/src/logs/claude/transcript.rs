@@ -341,7 +341,7 @@ impl Digest {
             kept.push(Part::User(prompt));
         }
 
-        let mut shown = cut(tags::join(&kept).trim(), room);
+        let mut shown = tags::cut_prompt(tags::join(&kept).trim(), room);
         shown.push_str(&lines);
         self.push(EntryKind::User, shown.trim_start());
     }

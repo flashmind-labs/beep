@@ -698,7 +698,7 @@ impl UserInput {
             })
             .collect();
 
-        cut(text.trim(), MAX_ENTRY.saturating_sub(attached.len())) + &attached
+        tags::cut_prompt(text.trim(), MAX_ENTRY.saturating_sub(attached.len())) + &attached
     }
 }
 

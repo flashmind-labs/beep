@@ -34,3 +34,18 @@ fn a_saved_prompt_keeps_the_pictures_sent_with_it() {
         content.to_string().as_bytes()
     ));
 }
+
+#[test]
+fn a_long_brief_is_cut_without_losing_its_tag_or_the_users_words() {
+    let content = json!([
+        {"type": "text", "text": crate::tags::context(&"brief ".repeat(2000))},
+        {"type": "text", "text": "Tidy the README"},
+    ]);
+    let cut = entry(EntryKind::User, &prompt_of(&content)).expect("an entry");
+
+    assert!(cut.text.len() <= MAX_ENTRY);
+    assert!(matches!(
+        tags::parts(&cut.text)[..],
+        [tags::Part::Context(_), tags::Part::User("Tidy the README")]
+    ));
+}

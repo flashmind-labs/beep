@@ -384,6 +384,17 @@ impl Session {
             &mut instructions,
             mcp.as_ref(),
         )?;
+        let omp_files = if kind.name == "omp"
+            && kind.bridge.is_none()
+            && !in_wsl
+            && kind.args.first().is_some_and(|arg| arg == "acp")
+        {
+            actor::joined(instructions.take(), standing.take().as_deref())
+                .map(|system| pi::omp_setup(&system, &mut process))
+                .transpose()?
+        } else {
+            None
+        };
         if instructions.is_some() {
             standing = actor::joined(instructions, standing.as_deref());
         }
@@ -511,7 +522,7 @@ impl Session {
         let kept = Kept::default();
         let handed = kept.clone();
         let task = tokio::spawn(async move {
-            let _pi_files = pi_files;
+            let _session_files = (pi_files, omp_files);
             actor
                 .run(agent, orders_rx, actor_processes, opening, handed)
                 .await;

@@ -111,6 +111,22 @@ pub(super) fn setup(
     Ok(Some(dir))
 }
 
+/// Gives omp `instructions` as system prompt, which it does not take over
+/// ACP. An extension appends them: `--append-system-prompt` would drop the
+/// user's `APPEND_SYSTEM.md`.
+pub(super) fn omp_setup(instructions: &str, process: &mut Command) -> Result<TempDir> {
+    let dir = tempfile::tempdir().context("creating omp's session settings")?;
+    let path = dir.path().join("beep.mjs");
+    let source = format!(
+        "export default function (pi) {{\n  pi.on('before_agent_start', (event) => ({{ systemPrompt: [...event.systemPrompt, {}] }}));\n}}\n",
+        serde_json::to_string(instructions)?
+    );
+    write_private(&path, &source).context("writing omp's session extension")?;
+    process.arg("--extension").arg(path);
+
+    Ok(dir)
+}
+
 /// The `node` executable to run `acp-bridge.mjs` when `is_pi_acp(kind)`.
 pub(super) fn node_program(kind: &AgentKind) -> String {
     let path = Path::new(&kind.program);

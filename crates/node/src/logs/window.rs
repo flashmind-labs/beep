@@ -158,7 +158,13 @@ pub(crate) const MAX_ENTRY: usize = 4 * 1024;
 /// An entry of `kind` with `text` trimmed and cut, `None` for blank text.
 pub(crate) fn entry(kind: EntryKind, text: &str) -> Option<Entry> {
     let text = text.trim();
-    (!text.is_empty()).then(|| Entry::new(kind, crate::text::cut(text, MAX_ENTRY)))
+    (!text.is_empty()).then(|| {
+        let text = match kind {
+            EntryKind::User => crate::tags::cut_prompt(text, MAX_ENTRY),
+            _ => crate::text::cut(text, MAX_ENTRY),
+        };
+        Entry::new(kind, text)
+    })
 }
 
 /// `entry` for the call the agent names `id`.

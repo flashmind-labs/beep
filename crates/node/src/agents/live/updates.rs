@@ -302,7 +302,7 @@ impl Live {
             let shown = if self.info.agent == "claude" && text.contains(CLAUDE_CONTINUATION) {
                 cut(text, MAX_SUMMARY)
             } else {
-                cut(text, MAX_ENTRY)
+                crate::tags::cut_prompt(text, MAX_ENTRY)
             };
             self.push_entry(EntryKind::User, shown);
             self.in_message = true;
