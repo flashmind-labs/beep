@@ -187,6 +187,7 @@ function AgentsTimeline({ agents, turns, picked, pickMessage, pickLane }: Agents
       rows={rows}
       wrapRef={wrapRef}
       onWidth={setWidth}
+      keyboard="Time axis: + and - zoom, 0 fits, arrows pan"
       zoom={{ pxPerMin, min: fit.pxPerMin, max, set: next => setChosen(next > fit.pxPerMin ? next : null) }}
       corner={<span>Agent</span>}
       label={label}

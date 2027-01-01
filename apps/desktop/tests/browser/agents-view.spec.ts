@@ -62,6 +62,11 @@ test("the Agents view shows a lane per agent, their messages in order, and sends
   const last = (await timeline.locator(".htl-track.hue0").first().locator(".agspan").last().boundingBox())!;
   expect(canvas.x + canvas.width - (last.x + last.width)).toBeLessThan(80);
   await expect(timeline).not.toContainText("0 tok");
+  // No tick's text is under a break's pill.
+  expect(await timeline.evaluate(el => {
+    const boxes = (name: string) => [...el.querySelectorAll(name)].map(one => one.getBoundingClientRect());
+    return boxes(".htl-gap-pill").some(pill => boxes(".htl-tick").some(tick => tick.left < pill.right && pill.left < tick.right));
+  })).toBe(false);
   await timeline.getByRole("button", { name: "2 agents with no recorded turns" }).click();
   await expect(timeline.getByRole("button", { name: "writer", exact: true })).toBeVisible();
   await expect(timeline).not.toContainText("0 tok");
@@ -98,6 +103,19 @@ test("the Agents view shows a lane per agent, their messages in order, and sends
   await page.keyboard.down("Control");
   for (let i = 0; i < 6; i++) await page.mouse.wheel(0, 100);
   await page.keyboard.up("Control");
+  await expect.poll(overflow).toBeLessThanOrEqual(0);
+
+  // The focused canvas zooms, pans and fits by keys.
+  await timeline.getByRole("region", { name: /Time axis/ }).focus();
+  await page.keyboard.press("+");
+  await page.keyboard.press("+");
+  await expect.poll(overflow).toBeGreaterThan(0);
+  at = await scrolled();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(scrolled).toBeGreaterThan(at);
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(scrolled).toBe(at);
+  await page.keyboard.press("0");
   await expect.poll(overflow).toBeLessThanOrEqual(0);
 
   await agents.getByRole("button", { name: "implementer", exact: true }).click();

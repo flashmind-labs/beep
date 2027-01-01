@@ -77,6 +77,15 @@ export function HorizontalTimeline() {
     scrollToNow();
   }, [turns.length, scrollToNow]);
 
+  /// A zoom button was pressed: scroll to now once its scale is drawn.
+  const toNow = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!toNow.current) return;
+    toNow.current = false;
+    scrollToNow();
+  }, [pxPerMin, scrollToNow]);
+
   const onCanvasScroll = useCallback((wrap: HTMLDivElement) => {
     setHover(null);
     if (wrap.scrollLeft < LOAD_OLDER_MARGIN) {
@@ -86,10 +95,14 @@ export function HorizontalTimeline() {
 
   const onZoom = useCallback(
     (z: TimelineZoom) => {
+      if (z === pxPerMin) {
+        scrollToNow();
+        return;
+      }
+      toNow.current = true;
       setTimelineZoom(z);
-      requestAnimationFrame(scrollToNow);
     },
-    [scrollToNow],
+    [pxPerMin, scrollToNow],
   );
 
   const onKeyDown = useCallback(

@@ -191,6 +191,10 @@ const AXIS_LEAD = 24;
 /// Seconds between ticks; the first that is at least `TICK_SPACING` pixels wide is used.
 const TICK_STEPS = [1, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600];
 const TICK_SPACING = 85;
+/// The ruler's text, as the styles set it: about this wide per character, and a pill's padding.
+const TICK_CHAR_PX = 6, PILL_PADDING_PX = 14;
+
+const textWidth = (text: string) => text.length * TICK_CHAR_PX;
 
 export const ROW_HEIGHT = 44;
 const QUIET_SEC = 45 * 60;
@@ -434,7 +438,8 @@ export function buildAxis(turns: readonly TimelineTurn[], pxPerMin: number, nowS
         key: `gap:${idx}`,
         x,
         width: shape.gapWidth,
-        label: formatQuietGap(gapSec),
+        // Empty when its pill would not fit the break.
+        label: textWidth(formatQuietGap(gapSec)) + PILL_PADDING_PX > shape.gapWidth ? "" : formatQuietGap(gapSec),
       });
       x += shape.gapWidth;
     }
@@ -466,16 +471,17 @@ export function buildAxis(turns: readonly TimelineTurn[], pxPerMin: number, nowS
     for (let ts = first; ts <= b.endSec; ts += stepSec) {
       const tx = xAt(ts);
       if (tx - prevX < shape.minTickSpacing) continue;
-      prevX = tx;
       const day = shape.tickLabel ? "" : dayHeading(ts, nowMs);
       const showDay = day !== prevDay;
+      const label = shape.tickLabel ? shape.tickLabel(ts) : formatClock(ts, stepSec < 60);
+      // Both are centered on their place: a tick whose text reaches a pill is left out.
+      const half = textWidth(showDay && day ? `${day} ${label}` : label) / 2;
+      const covered = gaps.some(gap => gap.label
+        && Math.abs(tx - gap.x - gap.width / 2) < half + (textWidth(gap.label) + PILL_PADDING_PX) / 2);
+      if (covered) continue;
+      prevX = tx;
       prevDay = day;
-      ticks.push({
-        key: `tick:${ts}`,
-        x: tx,
-        label: shape.tickLabel ? shape.tickLabel(ts) : formatClock(ts, stepSec < 60),
-        day: showDay ? day : null,
-      });
+      ticks.push({ key: `tick:${ts}`, x: tx, label, day: showDay ? day : null });
     }
   }
 

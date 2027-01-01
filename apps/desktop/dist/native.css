@@ -294,6 +294,7 @@ body:not(.mobile) .htl-gap-pill { position: absolute; top: 4px; transform: trans
 body:not(.mobile) .htl-now-pill { position: absolute; bottom: 4px; transform: translateX(-50%); padding: 1px 6px; border-radius: var(--radius-sm); background: var(--fg); color: var(--ink); font-family: var(--chrome); font-size: 10px; font-weight: 700 }
 
 body:not(.mobile) .htl-canvas-wrap { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin }
+body:not(.mobile) .htl-canvas-wrap:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 body:not(.mobile) .htl-canvas { position: relative; user-select: none; -webkit-user-select: none }
 body:not(.mobile) .htl-gridv { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--border) 55%, transparent); pointer-events: none }
 body:not(.mobile) .htl-gapband { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--fg) 3%, transparent) 0 4px, transparent 4px 9px); border-inline: 1px dashed color-mix(in srgb, var(--border) 90%, transparent); pointer-events: none }

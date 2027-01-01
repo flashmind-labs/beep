@@ -183,6 +183,13 @@ test("horizontal timeline keeps left session column fixed, jumps to old turns vi
   await tl.getByRole("button", { name: "Normal" }).click();
   await expect.poll(async () => (await canvas.boundingBox())!.width).toBe(widthBefore);
 
+  // A zoom button lands on now at its new scale
+  const fromEnd = () => tl.locator(".htl-canvas-wrap").evaluate(el => el.scrollWidth - el.clientWidth - el.scrollLeft);
+  await tl.getByRole("button", { name: "Wide" }).click();
+  await expect.poll(fromEnd).toBeLessThan(2);
+  await tl.getByRole("button", { name: "Normal" }).click();
+  await expect.poll(fromEnd).toBeLessThan(2);
+
   // Clicking the older turn bar loads earlier transcript entries via agent_older and reveals that turn
   await tl.locator(".htl-turn", { hasText: "Design the persistent turn log format" }).click();
   await expect(page.locator("#pane-box").getByText("Added TimelineLog with JSONL persistence and compaction.")).toBeVisible();
