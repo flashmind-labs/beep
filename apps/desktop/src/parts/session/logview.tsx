@@ -620,7 +620,7 @@ const countsAsSubagent = (p: AgentPage, x: ReturnType<typeof subOf>) =>
 /// How many subagents run for `p`, from its session state or its visible log.
 function liveSubagents(p: AgentPage) {
   const shown = subagentsShown(p).filter(at => countsAsSubagent(p, subOf(at))).length
-    + unshownChildren(p).filter(row => sessionRuns(row) || row.status === "asking").length;
+    + unshownChildren(p).filter(row => (row.background || !p.session.assistant) && (sessionRuns(row) || row.status === "asking")).length;
   return Math.max(p.session.subagents ?? 0, shown);
 }
 
