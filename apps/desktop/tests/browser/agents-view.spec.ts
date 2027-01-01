@@ -129,7 +129,7 @@ test("the Agents view shows a lane per agent, their messages in order, and sends
   // A member's page of the same family keeps the turns while it asks again.
   await page.evaluate(agent => { window.__navigation.hold("agent_family"); window.__navigation.open({ agent }); }, member("impl", "implementer", "working", 0));
   await page.getByRole("radio", { name: "Agents" }).click();
-  await expect(agents.locator(".agmap-scroll")).toBeVisible();
+  await expect(agents.getByRole("group", { name: "Agent timeline" })).toBeVisible();
   await page.evaluate(agent => { window.__navigation.release("agent_family"); window.__navigation.open({ agent }); }, lead);
   await page.getByRole("radio", { name: "Agents" }).click();
 
