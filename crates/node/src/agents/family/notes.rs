@@ -19,8 +19,10 @@
 use super::links::{ChildNote, NoteState, Waits};
 use super::peer::NoteFailed;
 use crate::agents::child_view::{ChildView, full_id};
+use crate::agents::family::{Family, Who, children_count, links::Links};
 use crate::agents::live::Mark;
-use crate::agents::{Session, family::Family, live::Live, session::Command};
+use crate::agents::live::{Live, Stand};
+use crate::agents::{Session, session::Command, sessions::Sessions};
 use crate::membership::Membership;
 use beep_proto::SessionId;
 use beep_proto::node::agent::{Status, StopReason};
@@ -32,7 +34,10 @@ use std::{
     sync::{Arc, Weak},
     time::Duration,
 };
-use tokio::{sync::watch, time::sleep};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep, sleep_until},
+};
 
 /// What a text handed to a session is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +104,11 @@ impl Family {
             id: session.id.clone(),
             live: session.live.clone(),
             session: Arc::downgrade(session),
+            closer: Closer {
+                sessions: Arc::downgrade(&self.sessions),
+                links: self.links.clone(),
+                after: self.close_after,
+            },
         };
         let task = follow(child, to, self.links.membership.clone(), since);
         session.keep(tokio::spawn(task));
@@ -185,15 +195,76 @@ struct Child {
     /// Whom `Session::take_user_turn` asks whether the user's message began
     /// its turn. Weak: the session keeps this task.
     session: Weak<Session>,
+    closer: Closer,
+}
+
+/// What closes a child once its work is done. The sessions are weak: one of
+/// them keeps the task that holds this.
+struct Closer {
+    sessions: Weak<Sessions>,
+    links: Arc<Links>,
+    /// How long after its result reached the parent.
+    after: Duration,
+}
+
+impl Closer {
+    /// Closes `child` when its parent's node reopens it for a message, it
+    /// has nothing left to do and no child of its own is open, and tells the
+    /// parent here that it saw this. It stays open otherwise.
+    async fn close(&self, child: &Session, to: &To) {
+        let Some(sessions) = self.sessions.upgrade() else {
+            return;
+        };
+
+        if !child
+            .info()
+            .parent
+            .is_some_and(|link| link.reopens && !link.background)
+        {
+            return;
+        }
+
+        let Some(turns) = watched::read(&child.live, |live| {
+            (live.at_rest() && !live.works()).then_some(live.info.turns)
+        }) else {
+            return;
+        };
+        let who = Who {
+            machine: self.links.me(),
+            session: child.link_name(),
+        };
+
+        if children_count(&sessions, &self.links, &who) > 0 {
+            return;
+        }
+
+        // Refused when it took more work first, or cannot be resumed.
+        if child.order(Command::CloseDone).await.is_err() {
+            return;
+        }
+
+        if let To::Here { parent, .. } = to
+            && let Some(parent) = parent.upgrade()
+        {
+            let mark = Mark {
+                turns,
+                stand: Stand::Ended,
+            };
+            parent.see(vec![(child.id.clone(), mark)]).await;
+        }
+    }
 }
 
 /// Follows a child's state and sends a note for each turn it finishes, each
-/// time it starts to ask and each stop by the user, until it ends.
+/// time it starts to ask and each stop by the user, until it ends. Closes it
+/// a while after the parent got the result of a turn, unless it is at work
+/// again by then.
 async fn follow(child: Child, to: To, membership: Membership, since: Since) {
     let Child {
         id: key,
         mut live,
         session,
+        closer,
     } = child;
     let (mut turns, mut asking) = match since {
         Since::Start => (0, false),
@@ -204,8 +275,35 @@ async fn follow(child: Child, to: To, membership: Membership, since: Since) {
     // another machine waits on; one settling at the first look is not news.
     let (remote, mut was_settled) = (matches!(to, To::There { .. }), true);
     let mut first = true;
+    let mut close_at: Option<Instant> = None;
 
-    while std::mem::take(&mut first) || live.changed().await.is_ok() {
+    loop {
+        if !std::mem::take(&mut first) {
+            tokio::select! {
+                changed = live.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+                () = sleep_until(close_at.unwrap_or_else(Instant::now)), if close_at.is_some() => {
+                    close_at = None;
+
+                    if let Some(child) = session.upgrade() {
+                        closer.close(&child, &to).await;
+                    }
+
+                    continue;
+                }
+            }
+        }
+
+        // Work began again: its end sets the time anew.
+        if watched::read(&live, |now| {
+            now.status() != Status::Idle || now.info.state.queued > 0
+        }) {
+            close_at = None;
+        }
+
         let mut ended = false;
         let mut released = false;
         let mut quiet = false;
@@ -325,6 +423,10 @@ async fn follow(child: Child, to: To, membership: Membership, since: Since) {
                 .await
             }
         };
+
+        // The parent has the result, and the user had no part in it.
+        close_at = (sent.is_ok() && !quiet && note.state == NoteState::Finished)
+            .then(|| Instant::now() + closer.after);
 
         if let Err(e) = sent {
             log::info!("the parent of child {} was not told: {e}", note.id);

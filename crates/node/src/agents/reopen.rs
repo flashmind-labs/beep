@@ -67,6 +67,7 @@ impl SavedSession {
         } = self;
         Begin {
             resume: Some(id),
+            timestamps: Some((info.started_at, info.last_activity)),
             title: info.title,
             named,
             mode: info.mode,

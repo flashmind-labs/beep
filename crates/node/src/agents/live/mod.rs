@@ -37,6 +37,8 @@ pub(crate) struct Live {
     pub(crate) stopped_by_user: bool,
     /// An explicit close was accepted. Late uploads must not recreate its cache.
     pub(crate) closing: bool,
+    /// It accepted to close after its work was done: it takes nothing more.
+    pub(crate) closing_done: bool,
     /// The agent's own id for the session, once it gave one: for Claude
     /// Code, the transcript's name.
     pub(crate) agent_session: Option<SessionId>,

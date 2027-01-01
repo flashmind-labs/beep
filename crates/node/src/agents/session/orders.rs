@@ -62,7 +62,8 @@ impl Actor {
             Command::DropSteers { .. }
             | Command::Close { .. }
             | Command::ParentGone
-            | Command::CloseAtRest => Ok(Ok(())),
+            | Command::CloseAtRest
+            | Command::CloseDone => Ok(Ok(())),
             Command::Moving { stop } => {
                 self.moving = true;
 

@@ -251,8 +251,15 @@ async fn a_project_child_uses_its_checkout_and_accepts_followups() {
 async fn an_agent_starts_follows_messages_and_stops_its_own_child() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut node = Node::test(dir.path()).await;
+    // As `kid`, but it can load a session it ran before.
+    let mut resumes = kind("resumes");
+    resumes.args[1] = ADAPTER.replace(
+        r#""agentCapabilities":{}"#,
+        r#""agentCapabilities":{"loadSession":true}"#,
+    );
     node.agents = Arc::new(Agents::new(Parts {
-        kinds: vec![kind("top"), kind("kid")],
+        kinds: vec![kind("top"), kind("kid"), resumes],
+        close_after: Some(Duration::from_millis(200)),
         mesh: node.mesh.clone(),
         ..Parts::default()
     }));
@@ -405,6 +412,56 @@ async fn an_agent_starts_follows_messages_and_stops_its_own_child() {
         "{}",
         entries[0].text
     );
+
+    // A child whose agent can resume closes once its answer is with the
+    // parent, and a message opens it again with its conversation.
+    let (failed, text) = tool(
+        &node,
+        &mine,
+        Tool::StartAgent,
+        json!({ "harness": "resumes", "prompt": "work", "wait": true }),
+    )
+    .await;
+    assert!(!failed, "{text}");
+    let closing = view(&text);
+    let session = ChildId::from(closing.id.as_str()).session;
+    let child = node.agents.sessions.child_of(&who, &session).unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        watched::wait_for(&mut child.live.clone(), |live| {
+            live.status() == Status::Ended
+        }),
+    )
+    .await
+    .expect("the done child closes")
+    .unwrap();
+    let (_, text) = tool(&node, &mine, Tool::AgentStatus, json!({ "id": closing.id })).await;
+    let closed = view(&text);
+    assert!(
+        closed.state == "ended" && closed.note.is_some_and(|note| note.contains("reopens it")),
+        "{text}"
+    );
+    // One whose agent cannot resume stays open.
+    let (_, text) = tool(&node, &mine, Tool::AgentStatus, json!({ "id": done.id })).await;
+    assert_eq!(view(&text).state, "idle");
+
+    let (failed, text) = tool(
+        &node,
+        &mine,
+        Tool::SendToAgent,
+        json!({ "id": closing.id, "text": "once more" }),
+    )
+    .await;
+    assert!(!failed, "{text}");
+    let reopened = node.agents.sessions.child_of(&who, &session).unwrap();
+    assert!(!Arc::ptr_eq(&child, &reopened));
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        watched::wait_for(&mut reopened.live.clone(), |live| live.info.turns == 1),
+    )
+    .await
+    .expect("the reopened child finishes a turn")
+    .unwrap();
     node.agents.shutdown().await;
 }
 
@@ -477,6 +534,7 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
                 mode: None,
                 background: false,
                 independent: false,
+                reopens: false,
             },
             account: None,
             title: None,
@@ -596,6 +654,7 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
                 mode: None,
                 background: true,
                 independent: false,
+                reopens: false,
             },
             account: None,
             title: None,
@@ -631,6 +690,7 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
                 mode: None,
                 background: false,
                 independent: false,
+                reopens: false,
             },
             account: None,
             title: None,
@@ -794,6 +854,7 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
                 mode: None,
                 background: false,
                 independent: false,
+                reopens: false,
             },
             account: None,
             title: None,

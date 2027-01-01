@@ -625,6 +625,7 @@ mod agent {
                     mode: Some("plan".into()),
                     background: false,
                     independent: false,
+                    reopens: false,
                 }),
                 ..SessionInfo::default()
             };

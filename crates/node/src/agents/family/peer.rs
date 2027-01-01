@@ -105,6 +105,7 @@ pub(crate) async fn undo_adopt(
         mode: None,
         background: false,
         independent: false,
+        reopens: false,
     };
     let order = PeerAdopt {
         id: kid.id.clone(),

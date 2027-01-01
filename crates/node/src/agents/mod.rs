@@ -280,7 +280,14 @@ pub struct Parts {
     pub folders: Vec<PathBuf>,
     /// The search index's file, which the node opens when it joins a mesh.
     pub search: Option<PathBuf>,
+    /// How long a child stays open after its result reached its parent;
+    /// `None` is `CLOSE_AFTER`.
+    pub close_after: Option<Duration>,
 }
+
+/// How long a child stays open after its result reached its parent.
+#[cfg(feature = "host")]
+const CLOSE_AFTER: Duration = Duration::from_secs(60);
 
 #[cfg(feature = "host")]
 impl Agents {
@@ -377,6 +384,7 @@ impl Agents {
             sessions: sessions.clone(),
             links: links.clone(),
             delete: delete.clone(),
+            close_after: parts.close_after.unwrap_or(CLOSE_AFTER),
         });
 
         let transcripts = Arc::new(transcripts::Transcripts::new(

@@ -116,6 +116,9 @@ pub(in crate::agents) enum Command {
     /// Closes it when it is at rest (`Live::at_rest`) and not moving; one
     /// that took more work first is refused and stays open.
     CloseAtRest,
+    /// Closes a child whose work is done: as `CloseAtRest`, but also refused
+    /// while a background command runs or when its agent cannot resume it.
+    CloseDone,
     /// Notes what it now saw of relatives, by each one's `id` here.
     Saw(Vec<(SessionId, Mark)>),
     /// Sets whether the user's message began the turn that runs or ran last.

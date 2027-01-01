@@ -474,6 +474,7 @@ impl Session {
             acp_session: None,
             banner: None,
             replays: false,
+            resumable: false,
             reading_cost: false,
             offers: Offers::new(),
             ready_for_prompts: false,

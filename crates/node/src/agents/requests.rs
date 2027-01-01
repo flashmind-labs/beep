@@ -17,7 +17,7 @@ use beep_proto::media_mime;
 use beep_proto::node::usage::SpendCursor;
 use beep_proto::node::{
     LinkRx, LinkTx,
-    agent::{self, Detail, DiffAsk, SessionsReply, SessionsRequest},
+    agent::{self, Detail, DiffAsk, SessionInfo, SessionsReply, SessionsRequest, TimelineTurn},
 };
 use beep_proto::watched;
 use iroh::{EndpointAddr, EndpointId};
@@ -758,7 +758,7 @@ pub async fn serve_sessions(
             }
 
             match agents.reopen.family_of(&root) {
-                Some((members, more)) => {
+                Some((mut members, more)) => {
                     // A member's own id names its root only through its link.
                     root.extend(
                         members
@@ -766,6 +766,7 @@ pub async fn serve_sessions(
                             .filter_map(|member| Some(member.parent.as_ref()?.root.clone())),
                     );
                     let (turns, cut) = agents.timeline.family(&root);
+                    date_members(&mut members, &turns);
 
                     SessionsReply::Family {
                         agents: members,
@@ -858,6 +859,23 @@ fn end_trace(
         (Ok(()), _) => {
             trace.finish(true);
             "ok"
+        }
+    }
+}
+
+/// Gives a member kept without its times those of its turns.
+fn date_members(members: &mut [SessionInfo], turns: &[TimelineTurn]) {
+    for member in members {
+        let own = || turns.iter().filter(|turn| turn.session == member.id);
+
+        if member.started_at == 0 {
+            member.started_at = own().map(|turn| turn.at).min().unwrap_or_default();
+        }
+        if member.last_activity == 0 {
+            member.last_activity = own()
+                .filter_map(|turn| turn.ended_at)
+                .max()
+                .unwrap_or_default();
         }
     }
 }

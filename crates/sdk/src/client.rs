@@ -674,6 +674,7 @@ impl Companion {
                 mode: None,
                 background: false,
                 independent: false,
+                reopens: false,
             },
             "account": args.account.as_deref().map(str::trim).filter(|a| !a.is_empty()),
             "title": args.title,

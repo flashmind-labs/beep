@@ -31,7 +31,8 @@ pub(crate) struct ChildView {
     pub(crate) tokens: u64,
     pub(crate) cost_usd: Option<f64>,
     pub(crate) error: Option<String>,
-    /// Said when `wait` ran out of time or the child's turn is done.
+    /// Said when `wait` ran out of time, the child's turn is done or it
+    /// closed after it.
     #[serde(default)]
     pub(crate) note: Option<String>,
     /// The project whose checkout holds its folder, in a list of every agent.
@@ -90,6 +91,21 @@ impl ChildView {
             worktree: tree.and_then(|tree| tree.folder.clone()),
             open_question: info.question.clone(),
         }
+    }
+
+    /// Says of a child that ended after its work that a message opens it
+    /// again; `info` is its session's, `by_user` whether the user closed it.
+    pub(crate) fn reopening(mut self, info: &SessionInfo, by_user: bool) -> Self {
+        let reopens = info.parent.as_ref().is_some_and(|link| link.reopens);
+
+        if reopens && !by_user && self.state == "ended" && self.error.is_none() {
+            self.note = Some(
+                "Closed after finishing. send_to_agent reopens it with its conversation."
+                    .to_owned(),
+            );
+        }
+
+        self
     }
 
     pub(crate) fn named(mut self, machine: &str) -> Self {

@@ -5,7 +5,7 @@ use super::{
     AgentKind, Begin,
     acp::Prompt,
     checkout,
-    family::{ChildStart, Family, Since},
+    family::{ChildStart, Family, Since, Who},
     moving,
     reopen::{OpenSession, Reopen, SavedSession},
     routines::{Routine, Schedule},
@@ -20,7 +20,7 @@ use beep_proto::watched;
 use beep_proto::{ModelId, SessionId};
 use chrono::{DateTime, Local};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -275,6 +275,19 @@ impl Reopen {
             .cloned()
     }
 
+    /// The saved session of the child `id` of `who` that a message opens
+    /// again: one not here since it closed or the node restarted.
+    pub(crate) fn saved_child(&self, who: &Who, id: &SessionId) -> Option<SavedSession> {
+        self.saved(id).filter(|saved| is_reopened_by(saved, who))
+    }
+
+    /// Every such child of `who`, and those still here.
+    pub(crate) fn saved_children(&self, who: &Who) -> Vec<SavedSession> {
+        let mut saved = self.saved_sessions();
+        saved.retain(|saved| is_reopened_by(saved, who));
+        saved
+    }
+
     /// Drops what was kept of session `id`, by the agent's own id, once it
     /// is deleted.
     pub(super) fn forget_saved(&self, id: &SessionId) {
@@ -421,10 +434,37 @@ impl Reopen {
     }
 }
 
+/// Whether `saved` is a child of `who` that a message opens again.
+fn is_reopened_by(saved: &SavedSession, who: &Who) -> bool {
+    !saved.info.reviewer
+        && saved.info.parent.as_ref().is_some_and(|link| {
+            link.reopens && link.machine == who.machine && link.session == who.session
+        })
+}
+
+/// Leaves out of `sessions` each child that closes once done and had nothing
+/// left to do: a message from its parent opens it again.
+fn drop_done_children(sessions: &mut Vec<OpenSession>) {
+    let parents: HashSet<SessionId> = sessions
+        .iter()
+        .filter_map(|open| Some(open.parent.as_ref()?.session.clone()))
+        .collect();
+    sessions.retain(|open| {
+        let closes = open
+            .parent
+            .as_ref()
+            .is_some_and(|link| link.reopens && !link.background);
+
+        !closes || !open.held.is_empty() || !open.kids.is_empty() || parents.contains(&open.session)
+    });
+}
+
 impl Starter {
     /// Resumes `sessions`, once the user's settings for the agents came or
     /// after `SETTINGS_WAIT`.
-    pub(crate) async fn reopen(&self, sessions: Vec<OpenSession>) {
+    pub(crate) async fn reopen(&self, mut sessions: Vec<OpenSession>) {
+        drop_done_children(&mut sessions);
+
         if sessions.is_empty() {
             self.reopen.reopened.send_replace(true);
             return;
@@ -809,6 +849,57 @@ impl Starter {
         self.routines.set_child(&routine.id, child.link_name());
 
         Ok(())
+    }
+
+    /// Hands `text` to the child `id` of `who` here, opening it again first
+    /// when it closed. `None` when `who` has no such child here.
+    pub(crate) async fn send_to_child(
+        &self,
+        who: &Who,
+        id: &SessionId,
+        text: &str,
+    ) -> Option<Result<(), String>> {
+        let (agent, id) = match self.sessions.child_of(who, id) {
+            Ok(child) => {
+                let reopens = child.info().parent.is_some_and(|link| link.reopens);
+                let (ended, by_user) = watched::read(&child.live, |live| {
+                    (live.status() == Status::Ended, live.stopped_by_user)
+                });
+
+                if !reopens {
+                    return Some(Family::tell_child(&child, text.to_owned()).await);
+                }
+
+                if !ended {
+                    let sent = Family::tell_child(&child, text.to_owned()).await;
+
+                    // One that just accepted to close refuses: it ends next.
+                    if sent.is_ok() || !watched::read(&child.live, |live| live.closing_done) {
+                        return Some(sent);
+                    }
+
+                    let mut live = child.live.clone();
+                    // An error means the task is gone, which also ends the wait.
+                    let _ =
+                        watched::wait_for(&mut live, |live| live.status() == Status::Ended).await;
+                } else if by_user {
+                    return Some(Err(format!(
+                        "The user closed {id}: only they can open it again."
+                    )));
+                }
+
+                (child.agent.clone(), child.link_name())
+            }
+            Err(_) => {
+                let saved = self.reopen.saved_child(who, id)?;
+                (saved.info.agent, saved.info.id)
+            }
+        };
+
+        Some(match self.open_for_message(&agent, &id, None).await {
+            Ok(child) => Family::tell_child(&child, text.to_owned()).await,
+            Err(e) => Err(e),
+        })
     }
 
     /// Session `id` of `agent`, opened again first when it ended or is not

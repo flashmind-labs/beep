@@ -158,6 +158,7 @@ async fn the_depth_a_caller_on_another_machine_passes_is_checked_here() {
         mode: None,
         background: false,
         independent: false,
+        reopens: false,
     };
     let refused = rig
         .agents
@@ -788,6 +789,7 @@ async fn another_machines_manager_gives_a_session_here_a_parent_only_as_itself()
         mode: None,
         background: false,
         independent: false,
+        reopens: false,
     };
     let adopt = |from: &str, id: &SessionId, link: &ParentLink| {
         crate::tools::children::answer_peer(

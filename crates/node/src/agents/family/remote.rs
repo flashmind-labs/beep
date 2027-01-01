@@ -116,6 +116,19 @@ impl Links {
         mark_ended(&self.remote, &self.following, kid);
     }
 
+    /// A message opened the ended child `kid` again: it takes its place and
+    /// is followed.
+    pub(crate) fn revive_remote(&self, kid: &RemoteKid) {
+        for known in crate::lock(&self.remote).iter_mut() {
+            if known.parent == kid.parent && known.machine == kid.machine && known.id == kid.id {
+                known.ended = false;
+            }
+        }
+
+        self.follow_kids(kid.machine);
+        crate::events::open_changed();
+    }
+
     /// Watches `parent`, which started children on other machines under the
     /// id `name`: when it ends for good they are stopped, again and again
     /// for a while if their machine does not answer.

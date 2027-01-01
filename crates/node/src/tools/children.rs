@@ -14,14 +14,14 @@ use crate::agents::family::Family;
 use crate::agents::machine_list::Machine;
 use crate::agents::reply::{fail, json_of, ok, parse};
 use crate::agents::{
-    Agents, Session,
+    Agents, SavedSession, Session,
     family::{ChildNote, ChildStart, RemoteKid, Since, WAIT_LIMIT, Waiting, Who},
     live::Live,
 };
 use beep_mesh::Mesh;
 use beep_proto::SessionId;
 use beep_proto::node::{
-    agent::{CheckoutPlan, ParentLink, valid_branch},
+    agent::{CheckoutPlan, ParentLink, Status, valid_branch},
     mesh_state::SyncSpec,
     tools::{Reply, Request, Tool},
 };
@@ -278,6 +278,7 @@ impl Calls<'_> {
             // Deleting on close is for a child that ends with its parent.
             background: background && !independent,
             independent,
+            reopens: true,
             ..self.agents.family.link_for(parent, self.reach.who)?
         };
         let start = ChildStart {
@@ -430,9 +431,24 @@ impl Calls<'_> {
     }
 
     async fn view_of(&self, id: &str) -> Result<ChildView, String> {
-        match self.reach.find(id)? {
-            Found::Here(child) => Ok(self.reach.view_here(&child)),
-            Found::There(kid) => self.view_there(&kid).await,
+        match self.reach.find(id) {
+            Ok(Found::Here(child)) => Ok(self.reach.view_here(&child)),
+            Ok(Found::There(kid)) => self.view_there(&kid).await,
+            Err(none) => {
+                let child = ChildId::from(id);
+
+                if !matches!(self.reach.target(child.machine), Ok(None)) {
+                    return Err(none);
+                }
+
+                let saved = self
+                    .agents
+                    .reopen
+                    .saved_child(self.reach.who, &child.session);
+                saved
+                    .map(|saved| closed_view(saved).named(&self.reach.my_name()))
+                    .ok_or(none)
+            }
         }
     }
 
@@ -451,24 +467,33 @@ impl Calls<'_> {
             return Err("Give the `text` to send.".to_owned());
         }
 
-        let Ok(found) = self.reach.find(id) else {
+        let child = ChildId::from(id);
+
+        if matches!(self.reach.target(child.machine), Ok(None)) {
+            let tagged = Self::tagged(parent, self.reach.who.session.as_ref(), &text);
+            let sent = self
+                .agents
+                .starter
+                .send_to_child(self.reach.who, &child.session, &tagged)
+                .await;
+
+            if let Some(sent) = sent {
+                sent?;
+                return Ok(ok("Sent. It reads it at its next step."));
+            }
+        }
+
+        let Ok(Found::There(kid)) = self.reach.find(id) else {
             return self.message(parent, id, &text).await;
         };
         let text = Self::tagged(parent, self.reach.who.session.as_ref(), &text);
+        let args = PeerCall::message(kid.id.clone(), text);
+        let reply = Call::to_kid(self.reach.mesh()?, &self.reach.who.session, &kid)
+            .ask_ok(Tool::SendToAgent, &args, REMOTE_LIMIT)
+            .await?;
+        self.agents.links.revive_remote(&kid);
 
-        match found {
-            Found::Here(child) => {
-                Family::tell_child(&child, text).await?;
-                Ok(ok("Sent. It reads it at its next step."))
-            }
-            Found::There(kid) => {
-                let args = PeerCall::message(kid.id.clone(), text);
-                let reply = Call::to_kid(self.reach.mesh()?, &self.reach.who.session, &kid)
-                    .ask_ok(Tool::SendToAgent, &args, REMOTE_LIMIT)
-                    .await?;
-                Ok(ok(reply))
-            }
-        }
+        Ok(ok(reply))
     }
 
     /// `text` to an agent the caller did not start, here or on its machine,
@@ -560,10 +585,22 @@ impl Calls<'_> {
             .filter_map(|child| {
                 watched::read(&child.live, |live| {
                     let id = live.agent_session.as_ref()?;
-                    Some(ChildView::of(&live.info, id).named(&here))
+                    let view =
+                        ChildView::of(&live.info, id).reopening(&live.info, live.stopped_by_user);
+                    Some(view.named(&here))
                 })
             })
             .collect();
+        // Those not open since the node restarted.
+        let open: Vec<SessionId> = children.iter().map(|child| child.link_name()).collect();
+        views.extend(
+            self.agents
+                .reopen
+                .saved_children(self.reach.who)
+                .into_iter()
+                .filter(|saved| !open.contains(&saved.info.id))
+                .map(|saved| closed_view(saved).named(&here)),
+        );
         // One whose start got no answer has no id to ask for yet.
         let mut kids = self.agents.links.remote_kids(&self.reach.who.session);
         kids.retain(|kid| !kid.pending());
@@ -608,14 +645,22 @@ impl Calls<'_> {
 
         if view.state == "idle" {
             view.note = Some(
-                "Continue it with send_to_agent, or stop it with stop_agent once you need \
-                 nothing more from it."
+                "Continue it with send_to_agent. Left alone it may close after a minute, and \
+                 send_to_agent reopens it; stop_agent closes it now."
                     .to_owned(),
             );
         }
 
         view
     }
+}
+
+/// A child that is not open here, as it was saved.
+fn closed_view(saved: SavedSession) -> ChildView {
+    let mut info = saved.info;
+    info.state.status = Status::Ended;
+
+    ChildView::of(&info, &info.id).reopening(&info, false)
 }
 
 /// Reads `view` again with `read` each time `waiting` or `live` says to,
@@ -774,7 +819,11 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
         .links
         .mesh()
         .is_some_and(|mesh| mesh.is_companion(peer));
-    let child_view = |child: &Session| json_of(&ChildView::of(&child.info(), &child.link_name()));
+    let child_view = |child: &Session| {
+        let info = child.info();
+        let by_user = watched::read(&child.live, |live| live.stopped_by_user);
+        json_of(&ChildView::of(&info, &child.link_name()).reopening(&info, by_user))
+    };
 
     match request.tool {
         Tool::StartAgent | Tool::StartAgentWorktree => {
@@ -916,9 +965,9 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
                     None => return Err(format!("There is no session {} here.", call.id)),
                 }
             } else {
-                match agents.sessions.child_of(&who, &call.id) {
-                    Ok(child) => Family::tell_child(&child, text).await?,
-                    Err(_) => agents.family.message(&who.session, &call.id, text).await?,
+                match agents.starter.send_to_child(&who, &call.id, &text).await {
+                    Some(sent) => sent?,
+                    None => agents.family.message(&who.session, &call.id, text).await?,
                 }
             }
 
@@ -947,6 +996,13 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
                 && let Some(run) = agents.reviews.review_for_peer(peer, &call.id)
             {
                 return Ok(super::review::standing(run));
+            }
+            if request.tool == Tool::AgentStatus
+                && !is_companion
+                && agents.sessions.child_of(&who, &call.id).is_err()
+                && let Some(saved) = agents.reopen.saved_child(&who, &call.id)
+            {
+                return Ok(json_of(&closed_view(saved)));
             }
 
             let child = if is_companion {

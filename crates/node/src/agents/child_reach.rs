@@ -104,7 +104,10 @@ impl Reach<'_> {
             .sessions
             .running_subagent_children(child, self.who.machine);
         info.state.subagents = info.state.subagents.saturating_add(kids);
-        ChildView::of(&info, &child.link_name()).named(&self.my_name())
+        let by_user = watched::read(&child.live, |live| live.stopped_by_user);
+        ChildView::of(&info, &child.link_name())
+            .reopening(&info, by_user)
+            .named(&self.my_name())
     }
     /// Notes that the caller was shown `children` as they stand, so its next
     /// turn is not told of them again. A full queue drops the notes, so the

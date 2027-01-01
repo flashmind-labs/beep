@@ -37,6 +37,8 @@ pub(crate) struct Family {
     pub(super) sessions: Arc<sessions::Sessions>,
     pub(super) links: Arc<links::Links>,
     pub(super) delete: Arc<Delete>,
+    /// How long a child stays open after its result reached its parent.
+    pub(super) close_after: Duration,
 }
 
 impl Family {
@@ -82,18 +84,12 @@ impl Family {
             mode: None,
             background: false,
             independent: false,
+            reopens: false,
         })
     }
 
     pub(super) fn children_count(&self, who: &Who) -> usize {
-        let local = self.sessions.local_children(who);
-        let remote = self
-            .links
-            .remote_kids(&who.session)
-            .iter()
-            .filter(|kid| kid.counts())
-            .count();
-        local + remote
+        children_count(&self.sessions, &self.links, who)
     }
 
     /// Hands `text`, from the agent `from`, to the live session `id` here,
@@ -237,6 +233,17 @@ impl Family {
         )
         .await;
     }
+}
+
+/// How many children of `who` are open, here and elsewhere.
+fn children_count(sessions: &sessions::Sessions, links: &links::Links, who: &Who) -> usize {
+    let remote = links
+        .remote_kids(&who.session)
+        .iter()
+        .filter(|kid| kid.counts())
+        .count();
+
+    sessions.local_children(who) + remote
 }
 
 /// The mode a reviewer child starts in: its harness's read-only mode, when

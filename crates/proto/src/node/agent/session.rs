@@ -363,6 +363,11 @@ pub struct ParentLink {
     /// it running, and then it lists as a chat of its own.
     #[serde(default)]
     pub independent: bool,
+    /// The parent's node opens the child again when it sends a message, so
+    /// the child may close once its work is done. Appended: an older node
+    /// does not set it.
+    #[serde(default)]
+    pub reopens: bool,
 }
 
 /// The git checkout a session works in, as its node works it out from what

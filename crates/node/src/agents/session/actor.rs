@@ -332,6 +332,8 @@ pub(super) struct Actor {
     /// The agent replays the conversation when it loads the session, so
     /// the node need not keep the transcript across a restart.
     pub(super) replays: bool,
+    /// The agent can open this session again.
+    pub(super) resumable: bool,
     /// pi's log is being read for what the session spent.
     pub(super) reading_cost: bool,
     pub(super) offers: Offers,
@@ -897,6 +899,23 @@ impl Actor {
                             let _ = done.send(Err("it is at work".to_owned()));
                             continue;
                         }
+                        Command::CloseDone
+                            if !self.moving
+                                && self.resumable
+                                && watched::read_sent(&self.live, |live| {
+                                    live.at_rest() && !live.works()
+                                }) =>
+                        {
+                            self.live.send_if_modified(|live| {
+                                live.closing_done = true;
+                                false
+                            });
+                            Command::Close { by_user: false }
+                        }
+                        Command::CloseDone => {
+                            let _ = done.send(Err("it stays open".to_owned()));
+                            continue;
+                        }
                         other => other,
                     };
 
@@ -1452,6 +1471,7 @@ impl Actor {
             self.standing.clone()
         };
         let method = initialized.resume;
+        self.resumable = method.is_some();
         self.recovery = initialized.resumes.then(|| Recovery {
             cwd: opening.cwd.clone(),
             mcp_servers: opening.mcp_servers.clone(),
