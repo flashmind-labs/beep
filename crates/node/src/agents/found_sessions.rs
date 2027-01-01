@@ -1070,7 +1070,6 @@ impl Listings {
         last: usize,
         before: Option<u64>,
         followed: Option<(&crate::logs::claude::Followed, Option<u64>)>,
-        _keep_pictures: bool,
     ) -> Result<Option<TranscriptPage>> {
         let read = match followed {
             Some((f, from)) => Some(self.external().followed_transcript(f, last, from).await?),

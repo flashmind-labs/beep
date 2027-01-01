@@ -15,17 +15,6 @@ use beep_proto::{
 use std::time::Duration;
 use tokio::time::timeout;
 
-/// What a session starts on besides its folder and prompt; `None` keeps the agent's default.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StartOn {
-    /// An id from the agent's model list.
-    pub model: Option<String>,
-    /// One of `agent::efforts` for the agent.
-    pub effort: Option<agent::Effort>,
-    /// The branch or worktree to make first, for a node that makes them.
-    pub checkout: Option<agent::CheckoutPlan>,
-}
-
 /// A session stream the node accepted.
 pub struct Opened {
     pub info: SessionInfo,

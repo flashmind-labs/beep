@@ -194,8 +194,6 @@ pub(crate) struct Checkout {
     pub(crate) edits: bool,
     /// `None` from a source from before saved sessions.
     pub(crate) session: Option<SavedSession>,
-    /// The bytes a chat's files take; 0 for a project or an older source.
-    pub(crate) files: u64,
 }
 
 /// What a source keeps of a session that leaves, from its move record.
@@ -869,13 +867,12 @@ pub(crate) async fn checkout(mut tx: LinkTx, mut rx: LinkRx, id: &SessionId) -> 
             worktrees,
             edits,
             session,
-            files,
+            ..
         }) => Ok(Checkout {
             head,
             worktrees,
             edits,
             session: session.map(|session| *session),
-            files,
         }),
         // A node from before worktrees moved again cannot read the request.
         _ => Err(Refused("its beep-node is too old to move this session: update it".into()).into()),

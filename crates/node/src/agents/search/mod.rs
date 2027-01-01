@@ -150,16 +150,7 @@ impl SearchIndex {
     }
 
     /// The sessions holding every word of `query`; only those of `only`
-    /// when it names any.
-    pub async fn find(
-        self: &Arc<Self>,
-        query: String,
-        only: Vec<SessionId>,
-    ) -> anyhow::Result<Vec<SearchHit>> {
-        self.find_in(query, only, Vec::new()).await
-    }
-
-    /// Like `find`, restricted to `folders` when non-empty.
+    /// and in `folders`, when either names any.
     pub async fn find_in(
         self: &Arc<Self>,
         query: String,

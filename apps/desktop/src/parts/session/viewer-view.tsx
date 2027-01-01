@@ -2,13 +2,13 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { commandKey } from "../../ui/platform.ts";
 import { hintModel } from "../../stores/bar/hints.ts";
 import { HintView } from "../bar/hints-view.tsx";
-import { nativeFiles, useBuildCapabilities } from "../../ui/tauri.ts";
+import { useBuildCapabilities } from "../../ui/tauri.ts";
 import { COPY_ICON, ICON } from "../../ui/icons.tsx";
 import type { ViewerAct, ViewerFile, ViewerPic } from "./media.tsx";
 import { FRAME_SANDBOX } from "../../stores/agentpane/artifacts-state.ts";
 import { useDialogRef } from "../../ui/parts.tsx";
 import { pinchStep, zoomAt, type ImageView, type Touches } from "../../stores/agentpane/media-state.ts";
-import { Button, IconButton, Spinner } from "../../ui/kit.tsx";
+import { Button } from "../../ui/kit.tsx";
 
 function ViewerImage({ picture }: { picture: ViewerPic }) {
   const [gone, setGone] = useState(false);
@@ -91,17 +91,12 @@ export function Viewer({ pictures, at, act, onKey }: { pictures: ViewerPic[]; at
   </div>;
 }
 
-/// A file from a machine over the window: a picture, a player, its text, or
-/// a note to open it in this computer's app.
-export function FileViewer({ file, act, open, openLink }: { file: ViewerFile; act: (a: ViewerAct) => void; open: (file: ViewerFile) => void; openLink: (file: ViewerFile, url: string) => void }) {
+/// An artifact from a machine over the window: a page, a document or a picture.
+export function FileViewer({ file, act, openLink }: { file: ViewerFile; act: (a: ViewerAct) => void; openLink: (file: ViewerFile, url: string) => void }) {
   const close = useRef<HTMLButtonElement>(null), dialog = useDialogRef();
   useLayoutEffect(() => { close.current?.focus(); }, []);
   const { read } = file;
-  const body = read.kind === "loading" ? <Spinner label={`Reading ${file.name}`} />
-    : read.kind === "failed" ? <div className="dmuted dcenter dfill">{read.error}</div>
-    : read.kind === "elsewhere" ? <div className="dmuted dcenter dfill">{nativeFiles() ? "No preview for this file. Open it in its app." : "No preview for this file."}</div>
-    : read.kind === "text" ? <pre>{read.text}</pre>
-    : read.kind === "page" ? <div className="agartframe-box"><iframe key={read.src} className="agartframe" sandbox={FRAME_SANDBOX} referrerPolicy="no-referrer" title={file.name} src={read.src} /></div>
+  const body = read.kind === "page" ? <div className="agartframe-box"><iframe key={read.src} className="agartframe" sandbox={FRAME_SANDBOX} referrerPolicy="no-referrer" title={file.name} src={read.src} /></div>
     : read.kind === "document" ? <div className="agartmd" dangerouslySetInnerHTML={{ __html: read.html }} onClick={event => {
       const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
       if (!link) return;
@@ -109,15 +104,13 @@ export function FileViewer({ file, act, open, openLink }: { file: ViewerFile; ac
       event.stopPropagation();
       if (/^https?:/i.test(link.getAttribute("href") ?? "")) openLink(file, link.href);
     }} />
-    : read.media === "image" ? <ViewerImage picture={{ url: read.url, caption: file.name }} />
-    : read.media === "video" ? <video controls autoPlay playsInline src={read.url} />
-    : <audio controls autoPlay src={read.url} />;
+    : <ViewerImage picture={{ url: read.url, caption: file.name }} />;
 
-  return <div ref={dialog} className={`dover dviewer dfile${file.full ? " full" : ""}`} id="viewer" role="dialog" aria-modal="true" aria-label={file.name} tabIndex={-1} onKeyDown={event => {
+  return <div ref={dialog} className="dover dviewer dfile full" id="viewer" role="dialog" aria-modal="true" aria-label={file.name} tabIndex={-1} onKeyDown={event => {
     event.stopPropagation();
     if (event.key === "Escape") { event.preventDefault(); act("close"); }
   }}>
-    <div className="vt"><span className="tt"><b>{file.name}</b><small>{read.kind === "text" && read.cut ? `${file.path}, the start of it` : file.path}</small></span>{!file.full && nativeFiles() && <IconButton icon="openWindow" label="Open" title="Open in its app" data-v="open" onClick={() => open(file)} />}<Button ref={close} data-v="close" aria-label="Close" onClick={() => act("close")} dangerouslySetInnerHTML={{ __html: ICON.x }} /></div>
+    <div className="vt"><span className="tt"><b>{file.name}</b><small>{file.path}</small></span><Button ref={close} data-v="close" aria-label="Close" onClick={() => act("close")} dangerouslySetInnerHTML={{ __html: ICON.x }} /></div>
     <div className="vi">{body}</div><HintView value={hintModel([["esc", "close"]])} />
   </div>;
 }

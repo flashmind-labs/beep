@@ -84,7 +84,4 @@ security-framework.workspace = true
 beep-app = { path = ".", features = ["test-support"] }
 ctor.workspace = true
 dtor.workspace = true
-hyper = { workspace = true, features = ["http1", "server"] }
-hyper-util = { workspace = true, features = ["tokio"] }
-yawc.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

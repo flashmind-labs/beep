@@ -28,15 +28,12 @@ beep-fleet.workspace = true
 beep-mesh.workspace = true
 beep-node.workspace = true
 beep-proto = { workspace = true, features = ["https"] }
-futures.workspace = true
 iroh.workspace = true
 log.workspace = true
 metrics.workspace = true
 # Renders the metrics a phone keeps itself; a desktop's embedded node uses it too.
 metrics-exporter-prometheus = { workspace = true }
 open.workspace = true
-reqwest = { workspace = true, features = ["json"] }
-secrecy.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 strum.workspace = true
@@ -103,7 +100,6 @@ windows-core.workspace = true
 winreg.workspace = true
 tauri-plugin-global-shortcut.workspace = true
 tauri-plugin-single-instance.workspace = true
-webview2-com.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Match the code generators' Serde build, including its default feature marker.

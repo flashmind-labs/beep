@@ -1120,7 +1120,6 @@ async fn snapshot_with_mode(
             last,
             None,
             followed.as_deref().map(|followed| (followed, from)),
-            true,
         )
     };
     let mut page = read(retained)

@@ -62,8 +62,6 @@ export function rememberedPageOf(text: HTMLElement): number {
   return (key ? leftOnKey.get(key) : undefined) ?? 0;
 }
 
-export const isReading = (body: ChatBody): boolean => readMode.getState().open?.body === body;
-
 /// Active page index of `text`, or null when Read mode does not show `text`.
 export function pageOf(text: HTMLElement | null): number | null {
   const { open } = readMode.getState();

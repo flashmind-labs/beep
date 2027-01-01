@@ -84,19 +84,6 @@ export function dropDraft(draft: string) {
   removeItem(draftKeyOf(draft));
 }
 
-/// Starts the field on screen with `text`, unless it starts with it already, and leaves the
-/// caret at the end to go on typing.
-export function startField(field: HTMLTextAreaElement, text: string) {
-  field.focus();
-
-  if (!field.value.startsWith(text)) {
-    field.setSelectionRange(0, 0);
-    insert(field, text);
-  }
-
-  field.setSelectionRange(field.value.length, field.value.length);
-}
-
 /// Appends `selected` to `field` as a Markdown blockquote (`> ...`) and
 /// focuses `field` on the blank line below it, keeping undo intact.
 export function appendQuote(field: HTMLTextAreaElement, selected: string): boolean {

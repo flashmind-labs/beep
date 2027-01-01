@@ -76,17 +76,6 @@ wire_enum! {
     }
 }
 
-wire_structs! {
-    /// A terminal and the last of its output.
-    pub struct TerminalOutput {
-        pub terminal: Terminal,
-        /// Oldest first.
-        pub lines: Vec<String>,
-        /// Lines were dropped before these.
-        pub earlier: bool,
-    }
-}
-
 wire_enum! {
     /// What an attached terminal streams. `Output` is the terminal's output
     /// from byte `at`, raw, escape sequences and all; an `at` past the

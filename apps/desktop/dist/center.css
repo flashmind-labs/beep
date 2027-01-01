@@ -1185,7 +1185,7 @@ html[data-material="vibrant"] .side-collapsed .cc-top { padding-left: 32px }
 .cwin > .cc-side, .cwin > .cc-rail { grid-column: 1; grid-row: 1 }
 .cwin.rail-on > .cc-side, .cwin:not(.rail-on) > .cc-rail { visibility: hidden }
 @media (prefers-reduced-motion: reduce) {
-  :is(.mfold svg, .pl .twist svg, .bd-fold svg, .rr-chev, .tlg-grp-chev) { transition: none }
+  :is(.mfold svg, .pl .twist svg, .bd-fold svg, .rr-chev) { transition: none }
 }
 .cc-rail:not([hidden]) { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; padding: 10px 8px 10px; border-right: 1px solid var(--border); background: color-mix(in srgb, var(--ink) 55%, transparent) }
 .cc-rail > .cc-brand { container-type: inline-size; justify-content: space-between; padding-inline: 2px }

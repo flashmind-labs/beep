@@ -377,13 +377,10 @@ type TermNotice =
   | { kind: "ended"; state: string; code: number | null }
   | { kind: "view_only" };
 
-/// What `terminal_attach`'s channel carries: output as raw bytes, the
-/// offset first as eight little-endian bytes, and notices as JSON. Tauri
-/// hands raw bytes over as an ArrayBuffer, or as an array of numbers when its
-/// IPC falls back to postMessage.
-export type TermMessage = ArrayBuffer | ArrayBufferView | number[] | TermNotice;
-
-/// A channel message as an event, or null for one this page does not know.
+/// A message of `terminal_attach`'s channel as an event, or null for one this page does
+/// not know. It carries output as raw bytes, the offset first as eight little-endian
+/// bytes, and notices as JSON. Tauri hands raw bytes over as an ArrayBuffer, or as an
+/// array of numbers when its IPC falls back to postMessage.
 export function readTermMessage(message: unknown): TermEvent | null {
   const bytes = rawBytes(message);
   if (bytes !== null) {

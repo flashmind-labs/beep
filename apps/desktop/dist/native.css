@@ -982,10 +982,7 @@ html[data-material="vibrant"][data-skin="glass-light"] body:not(.mobile) :is(.cc
 html[data-material="vibrant"][data-skin="glass-light"] body:not(.mobile) :is(.bd-card, .pj-card, .pj-box, .pm-machine:has(> .pm-body), .mcard, .bd-deck, .pl, .cc-panel.fs-list, .bd-projects .cc-panel, #sec-needs .cc-panel, .bd-review .cc-panel, .cc-set :is(.dset-box, .dbox, .dset-group)) { background: color-mix(in srgb, var(--surface) 58%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 82%, transparent), 0 1px 2px color-mix(in srgb, var(--fg) 6%, transparent) }
 
 /* Project manager: the Agent | Manager switch, the bar above the composer, and the card tag. */
-body:not(.mobile) .pm-kids { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px }
-body:not(.mobile) .pm-kid { display: inline-flex; align-items: center; gap: 5px; max-width: 18em; min-height: 0; padding: 2px 7px; border: 0; border-radius: var(--radius-sm); background: var(--ctl-fill); color: var(--muted); font: 11px var(--chrome); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 body:not(.mobile) .pm-tag { display: inline-block; margin-left: 6px; padding: 0 4px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 3px; font: 10px var(--chrome); color: var(--accent); vertical-align: 1px }
-@media (hover: hover) and (pointer: fine) { body:not(.mobile) .pm-kid:hover { background: var(--ctl-fill-hi); color: var(--fg) } }
 
 /* A manager's activity log: one line per outcome. */
 body:not(.mobile) .mrow, body:not(.mobile) .mphase { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; font-size: 12.5px; line-height: 1.45; border-radius: var(--radius-sm) }

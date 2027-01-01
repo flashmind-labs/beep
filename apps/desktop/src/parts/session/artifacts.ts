@@ -288,7 +288,7 @@ function fullRead(value: ArtifactPreview): ViewerFile["read"] | null {
   switch (value.kind) {
     case "html": return { kind: "page", src: value.src };
     case "md": return { kind: "document", html: value.html };
-    case "image": return { kind: "media", media: "image", url: `data:${value.mime};base64,${value.data}` };
+    case "image": return { kind: "image", url: `data:${value.mime};base64,${value.data}` };
     default: return null;
   }
 }

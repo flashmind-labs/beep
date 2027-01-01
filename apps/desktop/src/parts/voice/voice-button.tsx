@@ -20,8 +20,6 @@ void buildCapabilities().then(async can => {
 }).catch(() => {});
 void listen<boolean>("voice-orb", ({ payload }) => orbOpen.setState({ open: payload === true }));
 
-export const orbShown = () => orbOpen.getState().open;
-
 /// The card in the page, which owns its session as the voice window's page does.
 function VoicePanel() {
   useEffect(() => { void voice.open(); }, []);

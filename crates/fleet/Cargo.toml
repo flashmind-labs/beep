@@ -18,7 +18,6 @@ beep-projects.workspace = true
 beep-proto = { workspace = true, features = ["https"] }
 blake3.workspace = true
 chrono.workspace = true
-fastrand.workspace = true
 futures.workspace = true
 iroh.workspace = true
 iroh-tickets.workspace = true

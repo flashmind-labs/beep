@@ -244,11 +244,6 @@ export function activeModel(model: string | null, keys: DictationKeys, localMode
   return null;
 }
 
-/// The provider a dictation would use now, or null when nothing fits.
-export function activeProvider(model: string | null, keys: DictationKeys, localModels: LocalModels = {}): DictationProvider | null {
-  return activeModel(model, keys, localModels)?.provider ?? null;
-}
-
 /// The model whose language options should be shown in settings: the explicitly picked model
 /// (even before download or API key setup), else the model Automatic would use right now.
 function languageModel(model: string | null, keys: DictationKeys, localModels: LocalModels): DictationModel | null {

@@ -203,7 +203,7 @@ impl Transcripts {
         })?;
         let mut page = self
             .listings
-            .found_transcript(&id, last, before, None, false)
+            .found_transcript(&id, last, before, None)
             .await
             .inspect_err(|error| log::warn!("the file of a loading session not read: {error:#}"))
             .ok()
@@ -220,14 +220,13 @@ impl Transcripts {
         last: usize,
         before: Option<u64>,
         followed: Option<(&crate::logs::claude::Followed, Option<u64>)>,
-        _keep_pictures: bool,
     ) -> Result<Option<TranscriptPage>> {
         if let Some(found) = self.sessions.get(session) {
             return Ok(Some(self.live_transcript(&found, last, before).await));
         }
 
         self.listings
-            .found_transcript(session, last, before, followed, false)
+            .found_transcript(session, last, before, followed)
             .await
     }
 
@@ -385,7 +384,7 @@ impl Transcripts {
         last: usize,
         before: Option<u64>,
     ) -> Option<TranscriptPage> {
-        self.transcript_window(session, last, before, None, false)
+        self.transcript_window(session, last, before, None)
             .await
             .inspect_err(|e| log::debug!("a call was not looked for: {e:#}"))
             .ok()?
@@ -490,8 +489,7 @@ impl Transcripts {
         before: Option<u64>,
     ) -> Result<Option<TranscriptPage>> {
         let last = usize::try_from(last.min(MAX_TRANSCRIPT)).unwrap_or(usize::MAX);
-        self.transcript_window(session, last, before, None, false)
-            .await
+        self.transcript_window(session, last, before, None).await
     }
 }
 

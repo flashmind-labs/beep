@@ -27,8 +27,6 @@ pub const NODE_LIMIT: Duration = Duration::from_secs(3);
 /// The agents whose outside sessions are listed, and how many of each.
 const EXTERNAL_AGENTS: [&str; 4] = ["claude", "codex", "agy", "flsh"];
 const EXTERNAL_LIMIT: u32 = 20;
-/// The page size used when draining every page of project history.
-pub const MAX_PROJECT_SESSIONS: usize = 50;
 /// The page size used when reading project history one page at a time.
 pub const PROJECT_HISTORY_PAGE: usize = 20;
 
@@ -120,30 +118,6 @@ async fn outside<S: Sessions + ?Sized>(node: &S, host: &Host, agent: &str) -> Ve
                 host.id
             );
             Vec::new()
-        }
-    }
-}
-
-/// What a node's history holds of the sessions that ran in `folders`, as past sessions: the
-/// ones Beep owns are not told from the rest, which `merge_owned` does. `None` when the node's
-/// history could not be read, so a caller keeps what it had.
-pub async fn project_history_rows<S: Sessions + ?Sized>(
-    node: &S,
-    host: &Host,
-    folders: Vec<String>,
-) -> Option<Vec<MachineSession>> {
-    let limit = u32::try_from(MAX_PROJECT_SESSIONS).unwrap_or(u32::MAX);
-
-    match project_metadata(node, folders, limit).await {
-        Ok(found) => Some(
-            found
-                .into_iter()
-                .map(|session| past_session(host, session))
-                .collect(),
-        ),
-        Err(e) => {
-            tracing::info!("project sessions not listed; node={} error={e:#}", host.id);
-            None
         }
     }
 }
@@ -260,49 +234,6 @@ async fn project_metadata_page<S: Sessions + ?Sized>(
             return Ok((found, page.next));
         }
         before = page.next;
-    }
-}
-
-/// Read bounded metadata pages. Old nodes still answer their original list.
-async fn project_metadata<S: Sessions + ?Sized>(
-    node: &S,
-    folders: Vec<String>,
-    limit: u32,
-) -> Result<Vec<ExternalSession>, crate::MeshError> {
-    let mut before = None;
-    let mut found = Vec::new();
-    let mut seen = HashSet::new();
-    loop {
-        let page = sessions::in_folders_page(node, folders.clone(), limit, before.clone()).await?;
-        let Some(page) = page else {
-            if before.is_none() {
-                return sessions::in_folders(node, folders, limit).await;
-            }
-            return Err(super::said(
-                "the node stopped answering session history pages",
-            ));
-        };
-        for session in page.sessions {
-            if seen.insert((session.agent.clone(), session.id.clone())) {
-                found.push(session);
-            }
-        }
-        match page.next {
-            None => return Ok(found),
-            Some(next) => {
-                if let Some(previous) = &before
-                    && (Reverse(next.last_activity), &next.agent, &next.id)
-                        <= (
-                            Reverse(previous.last_activity),
-                            &previous.agent,
-                            &previous.id,
-                        )
-                {
-                    return Err(super::said("the session history cursor did not advance"));
-                }
-                before = Some(next);
-            }
-        }
     }
 }
 

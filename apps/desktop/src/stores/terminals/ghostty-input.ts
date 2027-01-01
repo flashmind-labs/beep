@@ -291,12 +291,6 @@ export class TerminalInput {
     check(this.g.x.ghostty_terminal_set(this.term.handle, GhosttyTerminalOption.SELECTION, 0), "clearing the selection");
   }
 
-  selectAll() {
-    const out = this.g.out(GhosttySelection.size);
-    if (this.g.x.ghostty_terminal_select_all(this.term.handle, out) !== GhosttyResult.SUCCESS) return;
-    check(this.g.x.ghostty_terminal_set(this.term.handle, GhosttyTerminalOption.SELECTION, out), "selecting all");
-  }
-
   /// The selected text, soft wraps joined, or null when nothing is selected.
   selectedText(): string | null {
     const g = this.g;

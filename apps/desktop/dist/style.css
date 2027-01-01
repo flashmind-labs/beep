@@ -162,12 +162,11 @@ pre:not([data-diagram]) > code.language-mermaid { animation: diagram-found 1ms !
 @keyframes sheet-in { from { opacity: 0; scale: .97 } }
 @media (prefers-reduced-motion: no-preference) {
   :is(.dropdown-popover, .dict-popover, .cc-menu, .agctx, .agc-pick, .agc-menu, .us-pop, .nt-pop, .agwtm) { animation: pop-in var(--dur-pop) var(--ease-out) }
-  .tlg-pop { animation: pop-in var(--dur-press) var(--ease-out) }
   .dbtn:not(:disabled):active, .agc-send:not(:disabled):active, .chat-find button:not(:disabled):active, .md blockquote + .dquote-copy:active { scale: .97 }
 }
 /* Cut spatial travel and infinite loops under Reduce Motion while keeping opacity and color fades. */
 @media (prefers-reduced-motion: reduce) {
-  :is(.dropdown-popover, .dict-popover, .cc-menu, .agctx, .agc-pick, .agc-menu, .us-pop, .nt-pop, .agwtm, .tlg-pop) { animation: dover var(--dur-press) var(--ease-out) }
+  :is(.dropdown-popover, .dict-popover, .cc-menu, .agctx, .agc-pick, .agc-menu, .us-pop, .nt-pop, .agwtm) { animation: dover var(--dur-press) var(--ease-out) }
   :is(.dspin, .drun, .dmx.md, .agc-word, .agc-pick.steps .agc-list, .dict-dots i, .dict-status .dot) { animation: none !important }
   :is(.cc-menu-sw::after, .dswitch::after, .dtrun .bd, .dtrun .cv, .dthink .bd, .dthink .cv, .dbrief .cv, .dcoderen.mf .mf-car, .dcoderturn button.hd svg, .agpload i, .agupbar > span) { transition: none !important }
 }
@@ -466,7 +465,6 @@ body > .dsaved { position: fixed; z-index: 61; width: max-content; white-space: 
 .agpane-content > .agpviews { position: relative }
 .agpview:is(.files, .changes)[hidden] { display: flex !important; position: absolute; inset: 0; visibility: hidden; pointer-events: none; content-visibility: hidden }
 .agpview.subs { overflow: auto; padding: 6px; gap: 2px; display: grid; align-content: start }
-.agpview.agagents { overflow: auto; padding: 6px 8px }
 .agpview.subs .dsubrow { grid-template-columns: 16px minmax(0, 1fr) 16px }
 .dsubrow .x { display: grid; place-items: center; height: 20px; color: var(--muted); font-style: normal; visibility: hidden }
 @media (hover: none), (pointer: coarse) { .dsubrow .x { visibility: visible } }

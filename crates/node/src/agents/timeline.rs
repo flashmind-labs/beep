@@ -45,7 +45,6 @@ const COMPACT_AFTER: usize = 256;
 enum LogOp {
     Upsert(Box<TimelineTurn>),
     Rename { from: SessionId, to: SessionId },
-    Delete(SessionId),
 }
 
 enum WriteCmd {
@@ -664,7 +663,6 @@ fn read_journal(path: &Path) -> (Vec<TimelineTurn>, usize) {
                 }
                 dedupe_turns(&mut turns);
             }
-            LogOp::Delete(id) => turns.retain(|turn| turn.session != id),
         }
     }
 

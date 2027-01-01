@@ -276,14 +276,9 @@ impl Store {
 
     /// The sessions holding every word of `query`, newest activity first;
     /// only those of `only` when it names any. A word of three characters
-    /// or more finds its candidates by its trigrams.
-    pub fn find(&self, query: &str, only: &[SessionId]) -> Result<Vec<SearchHit>> {
-        self.find_in(query, only, &[])
-    }
-
-    /// Like `find`, restricted to sessions whose `cwd` is in `folders` (or a
-    /// subfolder/worktree of one) when `folders` is non-empty, applied before
-    /// the hit cap.
+    /// or more finds its candidates by its trigrams. When `folders` is
+    /// non-empty, only sessions whose `cwd` is in one (or a subfolder or
+    /// worktree of one), applied before the hit cap.
     pub fn find_in(
         &self,
         query: &str,
@@ -500,10 +495,6 @@ impl IndexCopy {
         tx.commit()?;
         self.0.0.execute_batch("PRAGMA incremental_vacuum;")?;
         Ok(())
-    }
-
-    pub fn find(&self, query: &str, only: &[SessionId]) -> Result<Vec<SearchHit>> {
-        self.0.find(query, only)
     }
 
     pub fn find_in(

@@ -246,7 +246,6 @@ export interface Exports {
   ghostty_paste_encode(data: number, len: number, bracketed: number, buf: number, cap: number, written: number): number;
   ghostty_focus_encode(event: number, buf: number, cap: number, written: number): number;
   ghostty_terminal_grid_ref(terminal: number, point: number, out: number): number;
-  ghostty_terminal_select_all(terminal: number, out: number): number;
   ghostty_selection_gesture_new(allocator: number, out: number): number;
   ghostty_selection_gesture_free(gesture: number, terminal: number): void;
   ghostty_selection_gesture_reset(gesture: number, terminal: number): void;
