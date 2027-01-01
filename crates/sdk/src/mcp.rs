@@ -1385,17 +1385,23 @@ async fn call_tool(tools: &Tools, name: &str, args: Value) -> Value {
                     Err(err) => err_result(err),
                 }
             } else {
-                let before = match companion.agent_status(&machine, &session).await {
-                    Ok(view) => view,
-                    Err(err) => return err_result(err),
-                };
-                // A message to a working agent may join the turn that runs, which adds none.
-                let settled_at = (before.state != "working").then_some(before.turns);
+                // A chat started outside Beep has no status, and nothing to wait for: the
+                // send says why when the session is not there.
+                let before = companion.agent_status(&machine, &session).await.ok();
                 match companion.send_to_agent(&machine, &session, &text).await {
-                    Ok(reply) => with_note(
-                        text_result(reply, false),
-                        how_to_wait(&machine, &session, settled_at),
-                    ),
+                    Ok(reply) => {
+                        let note = match before {
+                            // A message to a working agent may join the turn that runs, which
+                            // adds none.
+                            Some(before) => {
+                                let settled_at =
+                                    (before.state != "working").then_some(before.turns);
+                                how_to_wait(&machine, &session, settled_at)
+                            }
+                            None => "Read its answer with read_session_transcript.".to_owned(),
+                        };
+                        with_note(text_result(reply, false), note)
+                    }
                     Err(err) => err_result(err),
                 }
             }

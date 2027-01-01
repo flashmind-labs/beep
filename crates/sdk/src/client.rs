@@ -47,6 +47,8 @@ use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 const TRANSCRIPT_PROTOCOL: &str = "agent-transcripts/1";
 /// Default call timeout for fast metadata or control requests.
 const FAST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a session list waits for a machine's chats outside Beep.
+const OUTSIDE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Default call timeout for remote commands or sync operations.
 const LONG_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Timeout for installing an APK or `.app` bundle on a mobile device/simulator.
@@ -544,7 +546,7 @@ impl Companion {
 
         let args = json!({ "outside": true });
         let reply = self
-            .call_tool(host.id, Tool::ListAgents, args, FAST_TIMEOUT)
+            .call_tool(host.id, Tool::ListAgents, args, OUTSIDE_TIMEOUT)
             .await;
         let listed = match reply {
             Ok(text) => serde_json::from_str::<Outside>(&text).map(|found| found.outside),

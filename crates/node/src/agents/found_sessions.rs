@@ -348,7 +348,7 @@ impl Listings {
 
     /// Sessions of `agent` started outside Beep, newest first: at most
     /// `limit`, or only `session` when given.
-    pub(super) async fn external_of(
+    pub(crate) async fn external_of(
         &self,
         agent: &str,
         limit: u32,

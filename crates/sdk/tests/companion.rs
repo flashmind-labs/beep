@@ -564,6 +564,11 @@ async fn companion_reads_the_files_and_changes_of_a_project_and_of_a_session() {
             && note.contains(&format!(r#""after_turn":{}"#, settled.turns)),
         "{note}"
     );
+    // A session Beep does not run has no status: the message still reaches the node.
+    let outside = json!({ "machine": "build-box",
+        "session": "a7ecc910-d29a-4e9c-91a0-8d08a7cc07f4", "text": "hello" });
+    let reply = tools.call("send_to_agent", outside).await;
+    assert!(reply.to_string().contains("Codex's app server"), "{reply}");
     let mut start = start;
     start["prompt"] = json!("wait");
     let note = noted("start_agent", start).await;
