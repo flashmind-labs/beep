@@ -200,7 +200,7 @@ impl Reopen {
 
     /// Leaves the independent children of the deleted session `id` on their
     /// own: each becomes the root of what it started. Returns the sessions
-    /// that moved, each with its new link.
+    /// that moved, each with its new link, for `keep_moved`.
     pub(super) fn orphan(&self, id: &SessionId) -> Vec<(SessionId, Option<ParentLink>)> {
         let saved = self.saved_sessions();
         let by_id: HashMap<&SessionId, &SessionInfo> = saved
@@ -243,13 +243,16 @@ impl Reopen {
             })
             .collect();
 
+        moved
+    }
+
+    /// Writes the links `orphan` gave to the sessions kept for later.
+    pub(super) fn keep_moved(&self, moved: &[(SessionId, Option<ParentLink>)]) {
         for kept in crate::lock(&self.saved).iter_mut() {
             if let Some((_, link)) = moved.iter().find(|(id, _)| *id == kept.info.id) {
                 kept.info.parent.clone_from(link);
             }
         }
-
-        moved
     }
 
     /// Takes the sessions kept in the note from before the node started.

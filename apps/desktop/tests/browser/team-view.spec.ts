@@ -55,7 +55,7 @@ test("the Team view shows a lane per agent, their messages in order, and sends t
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_steer").map(call => [call.args.session, call.args.steer])))
     .toEqual([["impl", { steer: { text: "Handle quoted newlines" } }]]);
 
-  await expect(team.getByRole("status")).toHaveText("Waiting for implementer: Handle quoted newlines");
+  await expect(team.getByRole("status")).toHaveText("Sent to implementer: Handle quoted newlines");
   await page.getByRole("radio", { name: "Chat" }).click();
   await expect(page.locator("#agbody").getByText("Build the CSV importer")).toBeVisible();
 });

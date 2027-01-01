@@ -154,14 +154,23 @@ impl Delete {
             let Some(live) = sessions::find_session(&self.sessions.read(), child) else {
                 continue;
             };
+            let mut ordered = live.order(Command::SetParent(None)).await;
+            if let (Ok(()), Some(link)) = (&ordered, link) {
+                ordered = live.order(Command::SetParent(Some(link.clone()))).await;
+            }
+
+            let Err(error) = ordered else {
+                continue;
+            };
             // An ended one takes no order: its kept note says where it is now.
-            if live.order(Command::SetParent(None)).await.is_err() {
+            if watched::read(&live.live, |live| live.status()) == Status::Ended {
                 self.sessions.remove(std::slice::from_ref(&live.id));
-            } else if let Some(link) = link {
-                // Refused only when it ended in between.
-                let _ = live.order(Command::SetParent(Some(link.clone()))).await;
+            } else {
+                log::warn!("session {child} kept its deleted root: {error}");
             }
         }
+        // Last, so no note written meanwhile puts an old link back.
+        self.reopen.keep_moved(&moved);
         let attachment_agent = agent.to_owned();
         let attachment_id = agent_id.unwrap_or_else(|| id.clone());
         let indexed = attachment_id.clone();

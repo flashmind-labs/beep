@@ -152,13 +152,15 @@ interface Pending {
   logged: string;
   /// How often the log showed it when it was sent.
   before: number;
+  /// The app still delivers it: the node has not taken it yet.
+  held: boolean;
 }
 
 const timesShown = (lanes: readonly TeamLane[], messages: readonly TeamMessage[], to: string, logged: string) =>
   messages.filter(message => message.user && lanes[message.to].id === to && message.text === logged).length;
 
 /// A message to one agent: it joins a running turn, starts one when idle and
-/// resumes an ended session. It is listed as waiting until the agent takes it.
+/// resumes an ended session. It stays listed until the turn log shows it.
 function SendBox({ lanes, messages, to, setTo }: { lanes: TeamLane[]; messages: TeamMessage[]; to: string; setTo(id: string): void }) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -184,7 +186,7 @@ function SendBox({ lanes, messages, to, setTo }: { lanes: TeamLane[]; messages: 
     // Waiting and timeout mean the app still delivers it.
     if (!failed || failed.kind === "waiting" || failed.kind === "timeout") {
       setText("");
-      setSent([...waiting, pending]);
+      setSent([...waiting, { ...pending, held: failed !== null }]);
       refreshFamily(row.machine_id);
     } else {
       setError(failed.message);
@@ -197,7 +199,7 @@ function SendBox({ lanes, messages, to, setTo }: { lanes: TeamLane[]; messages: 
     <Picker field label="Recipient" value={target?.id ?? null} options={targets.map(lane => ({ id: lane.id, label: `to ${lane.name}` }))} onChange={setTo} />
     <input aria-label="Message" placeholder="Tell an agent something while it works" value={text} onChange={event => setText(event.currentTarget.value)} {...NO_AUTO} />
     <Button look="primary" type="submit" disabled={!target || !text.trim() || sending}>Send</Button>
-    {waiting.map((one, i) => <span key={i} className="agteam-pending" role="status">Waiting for {one.name}: {one.logged}</span>)}
+    {waiting.map((one, i) => <span key={i} className="agteam-pending" role="status">{one.held ? "Waiting for" : "Sent to"} {one.name}: {one.logged}</span>)}
     {error && <span className="derr" role="alert">{error}</span>}
   </form>;
 }

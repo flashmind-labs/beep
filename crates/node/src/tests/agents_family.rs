@@ -521,6 +521,27 @@ async fn a_parents_node_says_which_remote_children_it_keeps() {
         &SessionId::from("anything"),
         &SessionId::default()
     ));
+    // Of two starts at once, each answer settles its own.
+    let mut second = RemoteKid::expected(&name, there, "box");
+    second.independent = true;
+    let first = RemoteKid::expected(&name, there, "box");
+    for kid in [&first, &second] {
+        rig.agents.links.adopt_remote(&parent, kid.clone());
+    }
+    for (start, id) in [(second.start, "b"), (first.start, "a")] {
+        rig.agents
+            .links
+            .settle_remote(&name, there, start, &SessionId::from(id));
+    }
+    let settled: Vec<_> = rig
+        .agents
+        .links
+        .remote_kids(&name)
+        .into_iter()
+        .filter(|kid| ["a", "b"].contains(&kid.id.as_ref()))
+        .map(|kid| (kid.id.to_string(), kid.independent))
+        .collect();
+    assert_eq!(settled, [("a".to_owned(), false), ("b".to_owned(), true)]);
     // A parent that ended for good keeps nothing.
     parent.close().await;
     assert!(!rig.agents.family.keeps_child(
