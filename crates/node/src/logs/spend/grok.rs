@@ -116,6 +116,9 @@ pub(crate) fn session_cost(sessions: &Path, id: &str) -> Option<f64> {
         .ok()?
         .flatten()
         .map(|group| group.path().join(id).join(FILE))
-        .find(|path| path.is_file())?;
+        // A copy left in another folder by a move is older.
+        .filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path)))
+        .max()?
+        .1;
     read(&usage).ok()?.session.cost_usd_ticks.map(dollars)
 }
