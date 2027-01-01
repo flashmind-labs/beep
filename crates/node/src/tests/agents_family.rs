@@ -243,6 +243,12 @@ async fn a_finished_child_stays_in_its_family_and_out_of_history() {
     let (top, kid) = (parent.link_name(), child.link_name());
     let note = rig.agents.reopen.saved_sessions();
     rig.agents.shutdown().await;
+    let mut away = note.clone();
+
+    for link in away.iter_mut().filter_map(|kept| kept.info.parent.as_mut()) {
+        link.machine = Some(SecretKeyFor::id());
+        link.independent = true;
+    }
 
     let restarted = Rig::new();
     restarted.agents.reopen.keep_saved(note);
@@ -270,6 +276,25 @@ async fn a_finished_child_stays_in_its_family_and_out_of_history() {
     let mut history = vec![seen(&top), seen(&kid)];
     restarted.agents.listings.drop_subagents(&mut history);
     assert_eq!(history, [seen(&top)]);
+
+    // A member's own id gives its family too.
+    let (members, _) = restarted
+        .agents
+        .reopen
+        .family_of(std::slice::from_ref(&kid));
+    assert_eq!(members.len(), 2);
+
+    // With its parent deleted it is a chat of its own.
+    restarted.agents.reopen.forget_saved(&top);
+    let mut history = vec![seen(&kid)];
+    restarted.agents.listings.drop_subagents(&mut history);
+    assert_eq!(history, [seen(&kid)]);
+
+    // An independent one of a parent on another machine is listed too.
+    restarted.agents.reopen.keep_saved(away);
+    let mut history = vec![seen(&kid)];
+    restarted.agents.listings.drop_subagents(&mut history);
+    assert_eq!(history, [seen(&kid)]);
     restarted.agents.shutdown().await;
 }
 
@@ -414,7 +439,7 @@ async fn a_parents_node_says_which_remote_children_it_keeps() {
     assert!(!rig.agents.family.keeps_child(
         there,
         &name,
-        &SessionId::from("k2"),
+        &SessionId::from("k9"),
         &SessionId::default()
     ));
     assert!(!rig.agents.family.keeps_child(
@@ -431,6 +456,21 @@ async fn a_parents_node_says_which_remote_children_it_keeps() {
         &SessionId::from("k1"),
         &SessionId::default()
     ));
+    // The parent's end stops its remote children, but not an independent one,
+    // also as a restarted node reads it from its note.
+    let independent = RemoteKid {
+        id: "k2".into(),
+        independent: true,
+        ..RemoteKid::expected(&name, there, "box")
+    };
+    let note = serde_json::to_string(&independent).expect("the note is written");
+    rig.agents
+        .links
+        .adopt_remote(&parent, serde_json::from_str(&note).expect("it reads"));
+    let mut kid = RemoteKid::expected(&name, there, "box");
+    kid.id = "k3".into();
+    rig.agents.links.adopt_remote(&parent, kid.clone());
+    assert_eq!(remote::stopped(&rig.agents.links.remote, &name), [kid]);
     // A start that got no answer is kept for a while, whichever id the
     // machine gave it.
     rig.agents

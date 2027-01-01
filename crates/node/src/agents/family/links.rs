@@ -160,6 +160,10 @@ pub(crate) struct RemoteKid {
     /// Kept in the reopen note as JSON, which reads a note without it as false.
     #[serde(default)]
     pub(crate) adopting: bool,
+    /// It works in another project, so the parent's end leaves it running.
+    /// In the reopen note; one without it reads as false.
+    #[serde(default)]
+    pub(crate) independent: bool,
 }
 
 impl RemoteKid {
@@ -173,6 +177,7 @@ impl RemoteKid {
             ended: false,
             since: unix_now(),
             adopting: false,
+            independent: false,
         }
     }
 

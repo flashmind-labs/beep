@@ -4,6 +4,7 @@
 use crate::{
     App, HostEvent, Notice,
     agents::outbox,
+    agents::overlay::overlaid_chats,
     beep::state::Prefs,
     error::Result,
     fleet::Fleet,
@@ -157,7 +158,13 @@ fn agent_notice(
     let link = rows.link(&key.machine_id, &key.session);
     let reviewer = link.is_some_and(|link| link.reviewer);
 
-    if key.question.is_none() && !reviewer && link.is_some_and(|link| link.has_parent()) {
+    // A released independent child is a chat of its own, and tells as one.
+    let child = link.is_some_and(|link| link.has_parent())
+        && !overlaid_chats(app, &app.state::<Arc<Fleet>>(), &rows)
+            .iter()
+            .any(|chat| chat.machine_id == key.machine_id && chat.id == key.session);
+
+    if key.question.is_none() && !reviewer && child {
         return;
     }
 

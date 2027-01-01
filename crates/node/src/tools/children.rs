@@ -369,9 +369,11 @@ impl Calls<'_> {
             persona: None,
         };
         let me = &self.reach.who.session;
-        self.agents
-            .links
-            .adopt_remote(parent, RemoteKid::expected(me, machine.id, &machine.name));
+        let kid = RemoteKid {
+            independent: order.parent.independent,
+            ..RemoteKid::expected(me, machine.id, &machine.name)
+        };
+        self.agents.links.adopt_remote(parent, kid);
 
         let text = match Call::to_machine(mesh, me, machine)
             .ask(tool, &order, REMOTE_LIMIT)

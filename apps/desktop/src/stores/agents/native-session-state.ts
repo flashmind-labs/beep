@@ -10,7 +10,10 @@ export function nativeSession(parent: AgentRow, id: string, title: string, statu
     id, title, cwd: parent.cwd, external: true, status: status === "pending" || status === "in_progress" ? "working" : "idle",
     doing: null, question: null, started_at: 0, last_activity: 0, assistant: false, persona: null,
     model: model ?? null,
-    parent: { machine_id: parent.machine_id, id: parent.id, key: "" },
+    parent: {
+      machine_id: parent.machine_id, id: parent.id, key: "", independent: false,
+      root_machine_id: parent.parent?.root_machine_id ?? parent.machine_id, root: parent.parent?.root ?? parent.id,
+    },
   };
 }
 

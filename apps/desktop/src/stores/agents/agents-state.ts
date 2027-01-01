@@ -79,7 +79,10 @@ interface AgentParent {
   id: string;
   key: string;
   /// Started in another project: a chat of its own once the parent is gone.
-  independent?: boolean;
+  independent: boolean;
+  /// The session at the top of the chain, and its machine.
+  root_machine_id: string;
+  root: string;
 }
 
 /// What the session view needs of a session to open it: a row from

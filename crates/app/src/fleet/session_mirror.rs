@@ -102,6 +102,9 @@ pub struct SessionParent {
     pub key: SessionId,
     /// Started in another project: a chat of its own once the parent is gone.
     pub independent: bool,
+    /// The session at the top of the chain, and its machine.
+    pub root_machine_id: String,
+    pub root: SessionId,
 }
 
 impl Link {
@@ -117,6 +120,10 @@ impl Link {
             id: parent.session.clone(),
             key: parent.key.clone(),
             independent: parent.independent,
+            root_machine_id: parent
+                .root_machine
+                .map_or_else(|| machine_id.to_owned(), |id| id.to_string()),
+            root: parent.root.clone(),
         })
     }
 

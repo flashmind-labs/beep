@@ -1,4 +1,5 @@
 // Which sessions the bar's default list shows, and in what order.
+import { hides } from "../agents/nesting-state.ts";
 import type { AgentSession } from "../agents/agents-state.ts";
 import { sessionRuns } from "../agents/running-state.ts";
 import { sessionKey } from "../agents/conversation-state.ts";
@@ -31,9 +32,11 @@ export function waitingSessions(list: readonly AgentSession[], unread: ReadonlyS
   const q = query.trim().toLowerCase();
   const rows: WaitingSession[] = [];
 
+  const hidden = hides(list);
+
   for (const session of list) {
     const kind = waitingKind(session, unread);
-    if (!kind || session.parent) continue;
+    if (!kind || hidden(session)) continue;
     if (q && !`${session.title ?? ""} ${project(session)}`.toLowerCase().includes(q)) continue;
     rows.push({ session, kind });
   }

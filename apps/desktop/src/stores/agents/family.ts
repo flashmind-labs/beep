@@ -25,7 +25,7 @@ export const familyRows = () => mergeFamily(sessions, family?.agents ?? []);
 /// The kept members of `page`'s family, asking for them when the page is new.
 export function familyMembers(page: AgentPage): readonly FamilyMember[] {
   const open = AG.open;
-  if (!open || page.session.external || isNativeSession(page.session.id)) return [];
+  if (!open || isNativeSession(page.session.id)) return [];
 
   if (family?.open !== open) {
     family = { open, root: familyRoot(familyRows(), page.session), agents: [], seen: sessions };
@@ -55,7 +55,7 @@ sessionsRead.add(() => {
   // Another page is open now, or none: this one's family is dropped.
   if (family && family.open !== AG.open) family = null;
   if (!family) return;
-  const changed = memberChanged(family.seen, sessions, family.root, family.agents);
+  const changed = memberChanged(family.seen, sessions, family.root);
   family.seen = sessions;
   for (const machine of changed) void ask(family, machine);
 });

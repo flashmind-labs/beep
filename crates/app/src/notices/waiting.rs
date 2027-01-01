@@ -3,7 +3,7 @@
 
 use crate::{
     App, HostEvent, WaitingRow,
-    agents::overlay::overlaid,
+    agents::overlay::overlaid_chats,
     beep::epoch_ms,
     fleet::{Fleet, session_mirror::SessionMirror, view_signal::ViewSignal},
     notes,
@@ -45,7 +45,7 @@ pub async fn follow(app: App) {
     let mut listed: Vec<WaitingRow> = Vec::new();
 
     loop {
-        let sessions = overlaid(&app, &fleet, &mirror.current());
+        let sessions = overlaid_chats(&app, &fleet, &mirror.current());
         let waiting = entries(needs_you(sessions.iter()));
 
         if waiting != listed {

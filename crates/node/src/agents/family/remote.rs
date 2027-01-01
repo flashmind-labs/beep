@@ -8,6 +8,7 @@ use crate::agents::Session;
 use crate::agents::session::parent_gone;
 use beep_proto::SessionId;
 use iroh::EndpointId;
+use std::sync::Mutex;
 use tokio_util::task::AbortOnDropHandle;
 
 impl Links {
@@ -126,11 +127,7 @@ impl Links {
             let Some(mesh) = membership.get() else {
                 return;
             };
-            let kids: Vec<RemoteKid> = crate::lock(&remote)
-                .iter()
-                .filter(|kid| kid.parent == parent && !kid.ended && !kid.pending())
-                .cloned()
-                .collect();
+            let kids = stopped(&remote, &parent);
             let (mesh, parent, remote, following) = (&mesh, &parent, &remote, &following);
             let stops = kids.iter().map(|kid| async move {
                 // A session not yet said to be taken in is the user's own, and may
@@ -160,4 +157,13 @@ impl Links {
         });
         crate::lock(&self.watchers).insert(name, AbortOnDropHandle::new(task));
     }
+}
+
+/// The remote children of `parent` its end stops: not the independent ones.
+pub(super) fn stopped(remote: &Mutex<Vec<RemoteKid>>, parent: &SessionId) -> Vec<RemoteKid> {
+    crate::lock(remote)
+        .iter()
+        .filter(|kid| kid.parent == *parent && !kid.independent && !kid.ended && !kid.pending())
+        .cloned()
+        .collect()
 }

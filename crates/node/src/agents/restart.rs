@@ -148,6 +148,14 @@ impl Reopen {
     /// assistant's family is not given.
     pub(crate) fn family_of(&self, root: &[SessionId]) -> (Vec<SessionInfo>, bool) {
         let mut saved = self.saved_sessions();
+        // A page of a member may name only itself: its link names the root.
+        let mut root = root.to_vec();
+        let above: Vec<SessionId> = saved
+            .iter()
+            .filter(|kept| root.contains(&kept.info.id))
+            .filter_map(|kept| Some(kept.info.parent.as_ref()?.root.clone()))
+            .collect();
+        root.extend(above);
 
         if saved
             .iter()
