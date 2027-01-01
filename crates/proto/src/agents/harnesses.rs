@@ -71,6 +71,8 @@ wire_enum! {
         4 Flsh {}
         #[strum(serialize = "omp")]
         5 Omp {}
+        #[strum(serialize = "grok")]
+        6 Grok {}
     }
 }
 
@@ -587,7 +589,7 @@ pub fn check_compact(compact: Option<AutoCompact>) -> Result<(), ApiError> {
 
 /// Whether `rules` are exact model overrides `agent` takes.
 pub fn check_model_compacts(agent: &str, rules: &[ModelCompact]) -> Result<(), ApiError> {
-    if !matches!(agent, "codex" | "claude" | "pi" | "omp") {
+    if !matches!(agent, "codex" | "claude" | "pi" | "omp" | "grok") {
         return Err(ApiError::bad_request(
             "This harness manages its own model rules.",
         ));

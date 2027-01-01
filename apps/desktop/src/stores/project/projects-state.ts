@@ -215,7 +215,7 @@ export function importPlan(row: Pick<FoundRow, "remote" | "places"> | null | und
 export function lookingText(machines: readonly { online: boolean }[] | null | undefined) {
   const n = (machines || []).filter(m => m.online).length;
   const on = n === 1 ? "1 machine" : n ? `${n} machines` : "your machines";
-  return `Looking through Claude Code, Codex, pi, flsh, OpenCode and Antigravity sessions on ${on}…`;
+  return `Looking through Claude Code, Codex, pi, Grok, flsh, OpenCode and Antigravity sessions on ${on}…`;
 }
 
 /// The conversations of each of `rows`, listed once each. `folders` places each in the deepest

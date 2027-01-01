@@ -23,6 +23,7 @@ pub(crate) enum Harness {
     Codex,
     Pi,
     Omp,
+    Grok,
     Flsh,
     Agy,
 }
@@ -34,6 +35,7 @@ impl From<Harness> for Agent {
             Harness::Codex => Self::Codex,
             Harness::Pi => Self::Pi,
             Harness::Omp => Self::Omp,
+            Harness::Grok => Self::Grok,
             Harness::Flsh => Self::Flsh,
             Harness::Agy => Self::Agy,
         }
@@ -51,6 +53,7 @@ impl TryFrom<Agent> for Harness {
             Agent::Codex => Ok(Self::Codex),
             Agent::Pi => Ok(Self::Pi),
             Agent::Omp => Ok(Self::Omp),
+            Agent::Grok => Ok(Self::Grok),
             Agent::Flsh => Ok(Self::Flsh),
             Agent::Agy => Ok(Self::Agy),
             Agent::OpenCode => Err(agent),
@@ -177,6 +180,8 @@ pub(crate) struct StoreRoots {
     pub(crate) pi: PathBuf,
     /// omp's sessions folder.
     pub(crate) omp: PathBuf,
+    /// Grok's sessions folder.
+    pub(crate) grok: PathBuf,
     /// flsh's sessions folder.
     pub(crate) flsh: PathBuf,
     /// Antigravity's conversations folder.
@@ -191,6 +196,7 @@ impl StoreRoots {
         let codex = found::codex::configured()?;
         let pi = found::pi::configured()?;
         let omp = found::omp::configured()?;
+        let grok = found::grok::configured()?;
         let flsh = found::flsh::sessions_dir()?;
         let agy = found::agy::conversations_dir()?;
         Some(Self {
@@ -198,6 +204,7 @@ impl StoreRoots {
             codex,
             pi,
             omp,
+            grok,
             flsh,
             agy,
         })
@@ -209,6 +216,7 @@ impl StoreRoots {
             Harness::Codex => &self.codex,
             Harness::Pi => &self.pi,
             Harness::Omp => &self.omp,
+            Harness::Grok => &self.grok,
             Harness::Flsh => &self.flsh,
             Harness::Agy => &self.agy,
         }
@@ -290,7 +298,7 @@ impl Delete {
         ensure!(
             matches!(
                 which,
-                Agent::Claude | Agent::Codex | Agent::Pi | Agent::Omp | Agent::Agy
+                Agent::Claude | Agent::Codex | Agent::Pi | Agent::Omp | Agent::Grok | Agent::Agy
             ),
             "this agent cannot move projects yet"
         );
@@ -346,6 +354,10 @@ impl Delete {
         spawn_blocking(move || -> anyhow::Result<()> {
             if harness == Harness::Agy {
                 return agy::relocate(&file, &Folders { old, new });
+            }
+
+            if harness == Harness::Grok {
+                return grok::relocate(&file, &Folders { old, new });
             }
 
             let bytes = std::fs::read(&file)?;
@@ -428,6 +440,8 @@ pub(super) fn rewrite(
         Harness::Pi => pi::rewrite(transcript, file_name, folders),
         Harness::Omp => omp::rewrite(transcript, file_name, folders),
         Harness::Flsh => flsh::rewrite(transcript, id, folders),
+        // Neither is one file: `arrive` puts them in place.
+        Harness::Grok => grok::rewrite(transcript, id),
         Harness::Agy => agy::rewrite(transcript, id),
     }
 }
@@ -636,6 +650,169 @@ pub(super) mod flsh {
 
     pub(in crate::agents::moving) fn outdated(machine: &str) -> String {
         format!("Update flsh on {machine} to {FIRST_JSONL} to move this session")
+    }
+}
+
+pub(super) mod grok {
+    use crate::agents::moving::store::{Folders, Stored, aside_name, private};
+    use crate::logs::found::grok::{HISTORY, SUMMARY, UPDATES, group_name};
+    use anyhow::{Context, Result, ensure};
+    use beep_proto::SessionId;
+    use serde::{Deserialize, Serialize};
+    use serde_json::Value;
+    use std::{
+        fs::{self, File},
+        io::{BufRead, BufReader, BufWriter, Write},
+        path::{Path, PathBuf},
+    };
+
+    /// The files Grok resumes a session from, in the order they are sent.
+    const FILES: [&str; 3] = [SUMMARY, HISTORY, UPDATES];
+
+    /// One line of one of a session's files, as a move sends it.
+    #[derive(Serialize, Deserialize)]
+    struct Line {
+        file: String,
+        line: String,
+    }
+
+    pub(in crate::agents::moving) fn rewrite(transcript: &[u8], id: &SessionId) -> Stored {
+        Stored {
+            bytes: transcript.to_vec(),
+            path: format!("{id}.jsonl").into(),
+        }
+    }
+
+    /// The session whose transcript is `updates` as one file at `into`,
+    /// which is replaced.
+    pub(in crate::agents::moving) fn snapshot(updates: &Path, into: &Path) -> Result<()> {
+        if let Some(dir) = into.parent() {
+            fs::create_dir_all(dir)?;
+        }
+
+        let mut out = BufWriter::new(private(into)?);
+
+        for name in FILES {
+            let path = updates.with_file_name(name);
+
+            if name == SUMMARY {
+                let summary: Value = serde_json::from_slice(&fs::read(&path)?)?;
+                send(&mut out, name, summary.to_string())?;
+                continue;
+            }
+
+            let file = File::open(&path).with_context(|| format!("the session has no {name}"))?;
+
+            for line in BufReader::new(file).lines() {
+                send(&mut out, name, line?)?;
+            }
+        }
+
+        out.flush()?;
+        Ok(())
+    }
+
+    fn send(out: &mut impl Write, file: &str, line: String) -> Result<()> {
+        let line = Line {
+            file: file.to_owned(),
+            line,
+        };
+        serde_json::to_writer(&mut *out, &line)?;
+        out.write_all(b"\n")?;
+        Ok(())
+    }
+
+    /// Puts session `id`, brought from another machine as the file `copy`,
+    /// in the sessions folder `root` for the folder `folders.new`, and
+    /// answers its transcript. A session already there goes aside.
+    pub(in crate::agents::moving) fn arrive(
+        copy: &Path,
+        root: &Path,
+        id: &SessionId,
+        folders: &Folders,
+    ) -> Result<PathBuf> {
+        let group = root.join(group_name(&folders.new));
+        let session = group.join(id.as_ref());
+        let partial = group.join(format!(".{id}.partial"));
+        fs::create_dir_all(&group)?;
+
+        if partial.exists() {
+            fs::remove_dir_all(&partial)?;
+        }
+
+        fs::create_dir(&partial)?;
+        let mut files = Vec::new();
+
+        for name in FILES {
+            files.push((name, BufWriter::new(private(&partial.join(name))?)));
+        }
+
+        for line in BufReader::new(File::open(copy)?).lines() {
+            // A copy cut off mid-line ends at its last whole line.
+            let Ok(Line { file, line }) = serde_json::from_str(&line?) else {
+                break;
+            };
+            let (_, out) = files
+                .iter_mut()
+                .find(|(name, _)| *name == file)
+                .with_context(|| format!("a Grok session has no {file}"))?;
+            out.write_all(line.as_bytes())?;
+            out.write_all(b"\n")?;
+        }
+
+        for (_, mut out) in files {
+            out.flush()?;
+        }
+
+        refile(&partial.join(SUMMARY), folders)?;
+
+        if session.exists() {
+            fs::rename(&session, aside_name(&session))?;
+        }
+
+        fs::rename(&partial, &session)?;
+        Ok(session.join(UPDATES))
+    }
+
+    /// Refiles the session whose transcript is `updates`, which no session
+    /// has open, under the folder `folders.new`.
+    pub(in crate::agents::moving) fn relocate(updates: &Path, folders: &Folders) -> Result<()> {
+        let session = updates.parent().context("the session has no folder")?;
+        let id = session.file_name().context("the session has no id")?;
+        let root = session
+            .parent()
+            .and_then(Path::parent)
+            .context("the session store is unavailable")?;
+        let group = root.join(group_name(&folders.new));
+        let target = group.join(id);
+
+        if target == session {
+            return refile(&session.join(SUMMARY), folders);
+        }
+
+        ensure!(
+            !target.exists(),
+            "destination already contains this session"
+        );
+        fs::create_dir_all(&group)?;
+        refile(&session.join(SUMMARY), folders)?;
+        fs::rename(session, target)?;
+        Ok(())
+    }
+
+    /// Names `folders.new` as the folder of the session `summary` is of.
+    fn refile(summary: &Path, folders: &Folders) -> Result<()> {
+        let mut value: Value = serde_json::from_slice(&fs::read(summary)?)?;
+        let cwd = value["info"]["cwd"]
+            .as_str()
+            .context("the session names no folder")?;
+
+        if let Some(moved) = folders.remap(cwd) {
+            value["info"]["cwd"] = Value::String(moved);
+            private(summary)?.write_all(&serde_json::to_vec_pretty(&value)?)?;
+        }
+
+        Ok(())
     }
 }
 

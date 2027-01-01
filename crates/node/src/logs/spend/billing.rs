@@ -55,6 +55,8 @@ pub(crate) struct AccountFiles {
     pub(crate) pi: Option<PathBuf>,
     /// omp's agent folder, with `agent.db`.
     pub(crate) omp_agent: Option<PathBuf>,
+    /// Grok's `auth.json`, never read: whether it is there tells.
+    pub(crate) grok: Option<PathBuf>,
     /// OpenCode's `auth.json`.
     pub(crate) opencode: Option<PathBuf>,
 }
@@ -74,6 +76,7 @@ pub(crate) struct Accounts {
     /// By provider, from omp's `agent.db`.
     omp: BTreeMap<String, Billing>,
     opencode: BTreeMap<String, Billing>,
+    grok: Billing,
 }
 
 /// The keys of Claude Code's settings that tell how it signs in.
@@ -205,7 +208,13 @@ impl Accounts {
                     Billing::Unknown
                 }
             });
+        // Signed in on grok.com, its plan covers it; else it runs on a key.
+        let grok = match &files.grok {
+            Some(auth) if auth.is_file() => Billing::Subscription,
+            _ => Billing::Metered,
+        };
         Self {
+            grok,
             claude: files.claude.as_deref().map_or(Billing::Unknown, |dir| {
                 claude_settings(&dir.join("settings.json"))
             }),
@@ -246,6 +255,7 @@ impl Accounts {
             },
             Agent::Pi => self.provider(&self.pi, provider),
             Agent::Omp => self.provider(&self.omp, provider),
+            Agent::Grok => self.grok,
             Agent::OpenCode => self.provider(&self.opencode, provider),
             Agent::Flsh => provider.map_or(Billing::Unknown, provider_by_name),
             // Antigravity signs in with a Google account, whose plan covers it.

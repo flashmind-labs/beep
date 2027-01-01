@@ -96,6 +96,7 @@ async fn source_env() -> Source {
             codex: dir.path().join("codex"),
             pi: dir.path().join("pi"),
             omp: dir.path().join("omp"),
+            grok: dir.path().join("grok"),
             flsh: dir.path().join("flsh"),
             agy: dir.path().join("agy"),
         },

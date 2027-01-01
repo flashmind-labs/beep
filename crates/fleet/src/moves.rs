@@ -207,7 +207,10 @@ impl Desk {
 /// Refuses, in words for the user, a session of an agent whose sessions
 /// cannot move: one that keeps them all in one shared database.
 fn movable(agent: &str) -> Result<()> {
-    if matches!(agent, "claude" | "codex" | "pi" | "omp" | "flsh" | "agy") {
+    if matches!(
+        agent,
+        "claude" | "codex" | "pi" | "omp" | "grok" | "flsh" | "agy"
+    ) {
         return Ok(());
     }
 

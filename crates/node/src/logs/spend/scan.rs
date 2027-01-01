@@ -5,7 +5,7 @@
 use super::{
     Line, agy,
     billing::{AccountFiles, Accounts},
-    claude, codex, databases,
+    claude, codex, databases, grok,
     ledger::{Database, LogFile, Stamp},
     pi,
     store::{Source, Write},
@@ -42,6 +42,8 @@ pub(crate) struct Roots {
     pub(crate) pi: Option<PathBuf>,
     /// omp's sessions folder.
     pub(crate) omp: Option<PathBuf>,
+    /// Grok's sessions folder.
+    pub(crate) grok: Option<PathBuf>,
     /// flsh's sessions folder, a database in each subfolder.
     pub(crate) flsh: Option<PathBuf>,
     /// OpenCode's database, or its data folder of them.
@@ -60,6 +62,7 @@ impl Roots {
             codex: logs.codex.as_ref().map(|home| home.join("auth.json")),
             pi: logs.pi_agent.as_ref().map(|dir| dir.join("auth.json")),
             omp_agent: logs.omp_agent,
+            grok: logs.grok_home.map(|home| home.join("auth.json")),
             opencode: logs.opencode.as_deref().map(found::opencode::auth_file_in),
         };
         Self {
@@ -67,6 +70,7 @@ impl Roots {
             codex: logs.codex.map(|home| home.join("sessions")),
             pi: logs.pi,
             omp: logs.omp,
+            grok: logs.grok,
             flsh: logs.flsh,
             opencode: logs.opencode,
             agy: found::agy::conversations_dir(),
@@ -204,6 +208,8 @@ fn names_session(agent: Agent, path: &Path) -> bool {
         Agent::Flsh => is_jsonl(path),
         // A subagent's run is always `session.jsonl`.
         Agent::Pi | Agent::Omp => path.file_name() != Some(OsStr::new("session.jsonl")),
+        // Each session's is `updates.jsonl`.
+        Agent::Grok => false,
         Agent::OpenCode => false,
     }
 }
@@ -319,6 +325,13 @@ fn list_logs(roots: &Roots, done: &mut Pass) -> Vec<Listed> {
         out.append(&mut logs);
     }
 
+    if let Some(root) = &roots.grok {
+        let mut logs = Vec::new();
+        collect(Agent::Grok, root, 2, &found::grok::is_updates, &mut logs);
+        done.truncated |= logs.len() >= MAX_LISTED;
+        out.append(&mut logs);
+    }
+
     done.truncated |= claude >= MAX_LISTED;
     out
 }
@@ -372,6 +385,20 @@ fn read_log(
         *entry = LogFile::new(log.agent);
     }
 
+    // Grok's log names neither its session nor its folder: its summary does.
+    if log.agent == Agent::Grok {
+        match grok::header(&log.path) {
+            Some(header) => {
+                entry.take(header, accounts);
+            }
+            None => {
+                entry.stamp = log.stamp;
+                entry.read = log.stamp.len;
+                return Ok(rewritten);
+            }
+        }
+    }
+
     let mut file = File::open(&log.path)?;
     file.seek(SeekFrom::Start(entry.read))?;
     let mut reader = BufReader::new(file);
@@ -414,7 +441,11 @@ fn read_log(
             continue;
         };
 
-        if let Some(parsed) = parse(log.agent, text) {
+        if log.agent == Agent::Grok {
+            for parsed in grok::lines(text) {
+                entry.take(parsed, accounts);
+            }
+        } else if let Some(parsed) = parse(log.agent, text) {
             entry.take(parsed, accounts);
         }
     }

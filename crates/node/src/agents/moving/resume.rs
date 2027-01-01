@@ -5,7 +5,7 @@
 
 use super::{
     Env,
-    store::{self, Folders, Harness, agy, rewrite},
+    store::{self, Folders, Harness, agy, grok, rewrite},
 };
 use crate::agents::{AgentKind, Begin, SavedSession};
 use crate::logs::found::Agent;
@@ -55,6 +55,9 @@ pub(super) async fn store(
         let at = db.clone();
         spawn_blocking(move || agy::arrive(&copy, &at, &folders)).await??;
         db
+    } else if harness == Harness::Grok {
+        let (root, id, folders) = (env.roots.grok.clone(), id.to_owned(), folders.clone());
+        spawn_blocking(move || grok::arrive(&copy, &root, &id, &folders)).await??
     } else {
         let stored = {
             let (id, folders) = (id.to_owned(), folders.clone());

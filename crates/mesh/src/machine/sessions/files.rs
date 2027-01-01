@@ -276,6 +276,7 @@ pub async fn custom_agents(
     let request = SessionsRequest::CustomAgents {
         folder: folder.to_owned(),
         omp: true,
+        grok: true,
     };
     work_reply!(once(node, request).await?, SessionsReply::CustomAgents { agents } => agents)
 }

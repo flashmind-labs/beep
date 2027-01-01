@@ -163,6 +163,26 @@ impl Actor {
         Ok(())
     }
 
+    /// Grok sends no `usage_update`: its prompt's answer says how much of
+    /// the context is used.
+    fn read_context(&mut self, result: &Result<PromptResponse, agent_client_protocol::Error>) {
+        let used = result
+            .as_ref()
+            .ok()
+            .and_then(|done| done.meta.as_ref()?.get("totalTokens")?.as_u64());
+        let Some(used) = used.filter(|_| self.agent == "grok") else {
+            return;
+        };
+        let offers = &self.offers;
+        self.live.send_modify(|live| {
+            let model = live.info.model.as_ref().map(|model| model.as_ref());
+
+            if let Some(size) = offers.window(model) {
+                live.info.context = Some(beep_proto::AgentContext { used, size });
+            }
+        });
+    }
+
     pub(super) fn prompt_replied(
         &mut self,
         cx: &ConnectionTo<Agent>,
@@ -171,6 +191,7 @@ impl Actor {
     ) -> Result<()> {
         let tokens = result.as_ref().map(turn_tokens).unwrap_or_default();
         self.live.send_modify(|live| live.spent(tokens));
+        self.read_context(&result);
 
         if let Some(turn) = &mut self.turn
             && turn.request == request

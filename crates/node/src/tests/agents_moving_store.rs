@@ -154,3 +154,108 @@ mod agy_conversations {
         assert!(!dir.path().join("conversations/c1.db.partial").exists());
     }
 }
+
+/// A Grok session is a folder: it moves as one file, is filed whole under the
+/// folder it arrives in, and is listed, read, priced and deleted there.
+#[test]
+fn a_grok_session_moves_whole_and_is_read_where_it_lands() {
+    use crate::logs::found::{self, Agent, Stores};
+
+    let temp = TempDir::new().unwrap();
+    let id = SessionId::from("01a00000-0000-7000-8000-000000000001");
+    let folders = Folders {
+        old: temp.path().join("old"),
+        new: temp.path().join("new"),
+    };
+    let summary = |id: &str, kind: Option<&str>| {
+        serde_json::json!({
+            "info": {"id": id, "cwd": folders.old},
+            "generated_title": "Count the files",
+            "created_at": "2026-01-02T03:04:05Z",
+            "session_kind": kind,
+        })
+        .to_string()
+    };
+    let update = |update: serde_json::Value| {
+        serde_json::json!({"timestamp": 1767323045, "params": {"update": update}}).to_string()
+    };
+    let said = |kind: &str, text: &str| {
+        update(serde_json::json!({
+            "sessionUpdate": kind,
+            "content": {"type": "text", "text": text},
+        }))
+    };
+    let updates = [
+        said("user_message_chunk", "count them"),
+        said("agent_message_chunk", "Two "),
+        said("agent_message_chunk", "files."),
+        update(serde_json::json!({
+            "sessionUpdate": "turn_completed",
+            "prompt_id": "p1",
+            "usage": {"modelUsage": {"grok-4.6": {
+                "inputTokens": 100, "cachedReadTokens": 60, "outputTokens": 5,
+                "costUsdTicks": 20_000_000_000_i64,
+            }}},
+        })),
+    ];
+    let source = temp.path().join("source").join(id.as_ref());
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("summary.json"), summary(id.as_ref(), None)).unwrap();
+    std::fs::write(source.join("chat_history.jsonl"), "{\"type\":\"user\"}\n").unwrap();
+    std::fs::write(source.join("updates.jsonl"), updates.join("\n") + "\n").unwrap();
+
+    let sent = temp.path().join("sent.jsonl");
+    grok::snapshot(&source.join("updates.jsonl"), &sent).unwrap();
+    let root = temp.path().join("sessions");
+    let arrived = grok::arrive(&sent, &root, &id, &folders).unwrap();
+
+    let group = root.join(found::grok::group_name(&folders.new));
+    assert_eq!(arrived, group.join(id.as_ref()).join("updates.jsonl"));
+    assert_eq!(
+        std::fs::read_to_string(arrived.with_file_name("chat_history.jsonl")).unwrap(),
+        "{\"type\":\"user\"}\n"
+    );
+
+    // A subagent beside it is part of it, not a session of its own.
+    let child = "01a00000-0000-7000-8000-000000000002";
+    std::fs::create_dir_all(group.join(id.as_ref()).join("subagents").join(child)).unwrap();
+    std::fs::create_dir_all(group.join(child)).unwrap();
+    std::fs::write(
+        group.join(child).join("summary.json"),
+        summary(child, Some("subagent")),
+    )
+    .unwrap();
+    std::fs::write(group.join(child).join("updates.jsonl"), "").unwrap();
+
+    let stores = Stores::at(None, None, None).with_grok(Some(&root));
+    let seen = stores.sessions(Some(Agent::Grok));
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].cwd, folders.new);
+    assert_eq!(seen[0].title.as_deref(), Some("Count the files"));
+
+    let read = stores.transcript(&id, 10, None).unwrap().unwrap();
+    let texts: Vec<&str> = read
+        .entries
+        .iter()
+        .map(|entry| entry.text.as_str())
+        .collect();
+    assert_eq!(texts, ["count them", "Two files."]);
+
+    let spent: Vec<_> = updates
+        .iter()
+        .flat_map(|line| crate::logs::spend::grok::lines(line))
+        .collect();
+    let [crate::logs::spend::Line::Request(request)] = spent.as_slice() else {
+        panic!("one request, not {spent:?}");
+    };
+    let shown = format!("{request:?}");
+    assert!(
+        shown.contains("input: 40") && shown.contains("cache_read: 60"),
+        "{shown}"
+    );
+    assert!(shown.contains("cost_usd: Some(2.0)"), "{shown}");
+
+    assert!(stores.delete(Agent::Grok, &id).unwrap());
+    assert!(!group.join(id.as_ref()).exists());
+    assert!(!group.join(child).exists());
+}

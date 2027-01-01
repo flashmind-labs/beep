@@ -10,7 +10,7 @@
 use super::{
     progress::{Landing, Moves, Target},
     saved::{MOVED_AWAY, Outgoing, Previous, SentTree},
-    store::{Harness, agy, flsh},
+    store::{Harness, agy, flsh, grok},
     worktree::{self, MovingWorktree, Work},
 };
 use crate::agents::SavedSession;
@@ -375,7 +375,7 @@ pub(super) async fn serve(
                 }
             }
 
-            let sent = if found.harness == Harness::Agy {
+            let sent = if matches!(found.harness, Harness::Agy | Harness::Grok) {
                 send_database(&mut tx, moves, &found, &id, live).await
             } else {
                 send_after(&mut tx, &found, from, &prefix_hash, live).await
@@ -614,9 +614,9 @@ async fn locate(
     })
 }
 
-/// Sends the Antigravity conversation `found` whole, as a snapshot made once
-/// the session ended: a database is not appended to, so a session that still
-/// runs is told so and sent nothing.
+/// Sends the Antigravity or Grok conversation `found` whole, as a snapshot
+/// made once the session ended: neither is one appended file, so a session
+/// that still runs is told so and sent nothing.
 async fn send_database(
     tx: &mut LinkTx,
     moves: &Moves,
@@ -638,7 +638,12 @@ async fn send_database(
         .context("the moves are not kept yet")?;
     let from = found.path.clone();
     let copy = into.clone();
-    spawn_blocking(move || agy::snapshot(&from, &copy)).await??;
+    let snapshot = if found.harness == Harness::Grok {
+        grok::snapshot
+    } else {
+        agy::snapshot
+    };
+    spawn_blocking(move || snapshot(&from, &copy)).await??;
     let snapshot = Found {
         harness: found.harness,
         path: into.clone(),

@@ -235,9 +235,10 @@ pub(super) struct Target<'a> {
 pub(super) fn plan(target: &Target<'_>, npm: &Npm) -> Vec<Step> {
     let package = harness(target.agent).and_then(|known| known.npm);
     let Some(cli) = target.cli else {
-        // omp's npm package needs Bun; install its standalone binary instead.
+        // omp's npm package needs Bun, and Grok's collides with a community CLI's
+        // `grok`: install their own binaries instead.
         return package
-            .filter(|_| npm.found && target.agent != "omp")
+            .filter(|_| npm.found && !matches!(target.agent, "omp" | "grok"))
             .map(|package| npm_install(&[package]))
             .into_iter()
             .chain(own_installer(target.agent))

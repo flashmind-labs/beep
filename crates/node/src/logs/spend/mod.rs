@@ -10,11 +10,13 @@ pub(crate) mod billing;
 mod claude;
 mod codex;
 pub(crate) mod databases;
+pub(crate) mod grok;
 pub(crate) mod ledger;
 mod pi;
 pub(crate) mod scan;
 pub(crate) mod store;
 
+pub(crate) use grok::session_cost as grok_session_cost;
 pub(crate) use pi::session_cost as pi_session_cost;
 pub(crate) use scan::Roots;
 

@@ -21,6 +21,7 @@ impl Stores {
             Agent::Codex => self.codex.clone(),
             Agent::Pi => self.pi.clone(),
             Agent::Omp => self.omp.clone(),
+            Agent::Grok => self.grok.clone(),
             Agent::Claude | Agent::Flsh | Agent::OpenCode | Agent::Agy => {
                 bail!("{} sessions cannot be deleted here", agent.as_ref())
             }
@@ -41,12 +42,31 @@ impl Stores {
         } else {
             root
         };
+        if agent == Agent::Grok {
+            remove_grok(&root, &file)?;
+            return Ok(true);
+        }
         remove_file_in(&root, &file)?;
         if agent == Agent::Omp {
             remove_dir_in(&root, &file.with_extension(""))?;
         }
         Ok(true)
     }
+}
+
+/// Removes the folder of the Grok session whose transcript is `updates`, and
+/// the folders of the subagents it started beside it.
+fn remove_grok(root: &Path, updates: &Path) -> Result<()> {
+    let session = updates.parent().context("the session has no folder")?;
+    let group = session.parent().context("the session has no folder")?;
+
+    if let Ok(children) = fs::read_dir(session.join("subagents")) {
+        for child in children.flatten() {
+            remove_dir_in(root, &group.join(child.file_name()))?;
+        }
+    }
+
+    remove_dir_in(root, session)
 }
 
 /// The real path of `path` when it lies strictly inside `root`.

@@ -100,6 +100,7 @@ fn fixture() -> Fixture {
             codex: Some(root.join("codex/sessions")),
             pi: Some(root.join("pi")),
             omp: Some(root.join("omp")),
+            grok: Some(root.join("grok")),
             flsh: Some(root.join("flsh")),
             opencode: Some(root.join("opencode")),
             agy: None,

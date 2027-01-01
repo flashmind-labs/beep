@@ -14,8 +14,9 @@ use std::{
 /// Where `program` is: on `PATH`, or in the usual install folders under
 /// `home`. `None` when neither has it.
 pub(crate) fn find(program: &str, home: Option<&Path>) -> Option<PathBuf> {
-    which::which(program)
+    which::which_all(program)
         .ok()
+        .and_then(|mut found| found.find(|path| wanted(program, path)))
         .or_else(|| fallback(program, home?))
 }
 
@@ -36,8 +37,9 @@ pub(crate) fn searched(
     path: Option<&OsString>,
     home: Option<&Path>,
 ) -> Option<PathBuf> {
-    which::which_in(program, path, "/")
+    which::which_in_all(program, path, "/")
         .ok()
+        .and_then(|mut found| found.find(|path| wanted(program, path)))
         .or_else(|| fallback(program, home?))
 }
 
@@ -52,8 +54,25 @@ pub(crate) fn fallback(program: &str, home: &Path) -> Option<PathBuf> {
         names
             .iter()
             .map(|ext| dir.join(format!("{program}{ext}")))
-            .find(|path| path.is_file())
+            .find(|path| path.is_file() && wanted(program, path))
     })
+}
+
+/// Whether the file at `path` is the `program` Beep means. Community CLIs
+/// also install a `grok`, from npm: of the npm ones only xAI's is taken.
+fn wanted(program: &str, path: &Path) -> bool {
+    if program != "grok" {
+        return true;
+    }
+
+    // Windows has a script that names the package it runs, not a link.
+    if path.extension().is_some_and(|ext| ext == "cmd") {
+        return fs::read_to_string(path).is_ok_and(|shim| shim.contains("@xai-official"));
+    }
+
+    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut parts = real.components().map(Component::as_os_str);
+    !parts.any(|part| part == "node_modules") || parts.any(|part| part == "@xai-official")
 }
 
 /// `PATH` with the folders of `programs` (found under `home` or in the

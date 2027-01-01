@@ -180,6 +180,10 @@ impl Stores {
                 .memos
                 .transcripts
                 .read(file, || pi(file).map(Arc::new))?,
+            (Agent::Grok, Some(file)) => self
+                .memos
+                .transcripts
+                .read(file, || grok(file).map(Arc::new))?,
             (Agent::Flsh, Some(file)) => self
                 .memos
                 .transcripts
@@ -726,6 +730,81 @@ fn pi(path: &Path) -> io::Result<Vec<Entry>> {
     }
 
     Ok(entries)
+}
+
+/// A Grok session's updates: its prompt in one or more `user_message_chunk`s,
+/// its words and thoughts in chunks, each tool call and how it ended.
+fn grok(path: &Path) -> io::Result<Vec<Entry>> {
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut calls: HashMap<String, usize> = HashMap::new();
+    // The chunks of one message, until something else comes.
+    let mut said: Option<(EntryKind, Vec<Value>)> = None;
+
+    for value in json_lines(path)? {
+        let update = &value["params"]["update"];
+        let kind = match update["sessionUpdate"].as_str() {
+            Some("user_message_chunk") => Some(EntryKind::User),
+            Some("agent_message_chunk") => Some(EntryKind::Agent),
+            Some("agent_thought_chunk") => Some(EntryKind::Thought),
+            Some("tool_call" | "tool_call_update" | "turn_completed") => None,
+            // Updates about the session itself do not end a message.
+            _ => continue,
+        };
+
+        if said.as_ref().is_some_and(|(held, _)| Some(*held) != kind)
+            && let Some((held, parts)) = said.take()
+        {
+            entries.extend(grok_message(held, parts));
+        }
+
+        if let Some(kind) = kind {
+            let content = update["content"].clone();
+            match &mut said {
+                Some((_, parts)) => parts.push(content),
+                None => said = Some((kind, vec![content])),
+            }
+            continue;
+        }
+
+        let id = update["toolCallId"].as_str().unwrap_or_default();
+
+        if update["sessionUpdate"] == "tool_call" {
+            let name = update["_meta"]["x.ai/tool"]["name"]
+                .as_str()
+                .or_else(|| update["title"].as_str());
+            let call = serde_json::json!({
+                "id": id,
+                "name": name,
+                "arguments": update["rawInput"],
+            });
+            if let (_, Some(made)) = tool_call_entry(&call) {
+                calls.insert(id.to_owned(), entries.len());
+                entries.push(made);
+            }
+        } else if update["status"] == "failed"
+            && let Some(call) = calls.get(id).and_then(|&at| entries.get_mut(at))
+        {
+            call.text.push_str(" (failed)");
+        }
+    }
+
+    if let Some((held, parts)) = said {
+        entries.extend(grok_message(held, parts));
+    }
+
+    Ok(entries)
+}
+
+fn grok_message(kind: EntryKind, parts: Vec<Value>) -> Option<Entry> {
+    if kind == EntryKind::User {
+        return entry(kind, &prompt_of(&Value::Array(parts)));
+    }
+
+    let text: String = parts
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    entry(kind, &text)
 }
 
 /// A flsh session file: one line per message, `user`, `assistant` (its

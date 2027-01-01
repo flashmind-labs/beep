@@ -192,6 +192,16 @@ struct AcpModel {
     name: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default, rename = "_meta")]
+    meta: Option<AcpModelMeta>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AcpModelMeta {
+    /// Grok's: the context the model takes.
+    #[serde(default)]
+    total_context_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -460,6 +470,8 @@ fn models_from_options(answer: &Value, options: Vec<SessionConfigOption>) -> Off
             attach_model_efforts(answer, &mut models);
         }
 
+        attach_context_windows(answer, &mut models);
+
         return Offered {
             current: Some(select.current_value.to_string()),
             models,
@@ -481,6 +493,7 @@ fn models_from_options(answer: &Value, options: Vec<SessionConfigOption>) -> Off
             .into_iter()
             .take(MAX_MODELS)
             .map(|model| ModelOption {
+                context_window: model.meta.and_then(|meta| meta.total_context_tokens),
                 name: model.name.unwrap_or_else(|| model.model_id.clone()),
                 id: model.model_id,
                 description: model.description,
@@ -489,6 +502,24 @@ fn models_from_options(answer: &Value, options: Vec<SessionConfigOption>) -> Off
             .collect(),
         switch: Some(ModelSwitch::SetModel),
         ..Offered::default()
+    }
+}
+
+/// The context each of `models` takes, where the answer's `models` list says.
+fn attach_context_windows(answer: &Value, models: &mut [ModelOption]) {
+    let Some(session_models) = answer
+        .get("models")
+        .and_then(|models| serde_json::from_value::<SessionModels>(models.clone()).ok())
+    else {
+        return;
+    };
+
+    for model in models {
+        model.context_window = session_models
+            .available_models
+            .iter()
+            .find(|listed| listed.model_id == model.id)
+            .and_then(|listed| listed.meta.as_ref()?.total_context_tokens);
     }
 }
 

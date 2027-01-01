@@ -56,6 +56,7 @@ const OPENCODE: CustomAgentHarness = CustomAgentHarness::OpenCode {};
 const CODEX: CustomAgentHarness = CustomAgentHarness::Codex {};
 const PI: CustomAgentHarness = CustomAgentHarness::Pi {};
 const OMP: CustomAgentHarness = CustomAgentHarness::Omp {};
+const GROK: CustomAgentHarness = CustomAgentHarness::Grok {};
 const FLSH: CustomAgentHarness = CustomAgentHarness::Flsh {};
 
 /// Where each harness looks in a project folder.
@@ -69,6 +70,7 @@ const PROJECT: &[Place] = &[
     place(CODEX, ".codex/config.toml", Format::CodexConfig),
     place(PI, ".pi/agents", Format::Markdown),
     place(OMP, ".omp/agents", Format::Markdown),
+    place(GROK, ".grok/agents", Format::Markdown),
     place(FLSH, ".agents", Format::Markdown),
 ];
 
@@ -106,6 +108,7 @@ const USER: &[UserPlace] = &[
     user(".codex", place(CODEX, "config.toml", Format::CodexConfig)),
     user(".pi/agent", place(PI, "agents", Format::Markdown)),
     user(".omp/agent", place(OMP, "agents", Format::Markdown)),
+    user(".grok", place(GROK, "agents", Format::Markdown)),
     user(".agents", place(FLSH, "", Format::Markdown)),
 ];
 

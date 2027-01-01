@@ -671,11 +671,13 @@ mod agent {
                 SessionsRequest::CustomAgents {
                     folder: "/srv/project".into(),
                     omp: false,
+                    grok: false,
                 }
             );
             let current = rmp_serde::to_vec(&SessionsRequest::CustomAgents {
                 folder: "/srv/project".into(),
                 omp: true,
+                grok: true,
             })
             .expect("encodes");
             assert_eq!(

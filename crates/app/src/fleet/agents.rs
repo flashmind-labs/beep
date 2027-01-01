@@ -413,7 +413,9 @@ pub async fn scanned_sessions_of(
 /// What `listing::outside_sessions` asks a node for.
 const SCANNED_AGENTS: [&str; 3] = ["claude", "codex", "flsh"];
 /// Every harness whose sessions can be looked up by id on a node.
-const EXTERNAL_AGENTS: [&str; 7] = ["claude", "codex", "pi", "omp", "flsh", "opencode", "agy"];
+const EXTERNAL_AGENTS: [&str; 8] = [
+    "claude", "codex", "pi", "omp", "grok", "flsh", "opencode", "agy",
+];
 const EXTERNAL_LIMIT: u32 = 20;
 
 /// Looks up one session by id on `machine`, checking Beep's own sessions and

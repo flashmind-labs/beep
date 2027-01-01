@@ -481,6 +481,10 @@ pub(super) struct Offers {
     /// How the session switches models, once it said; `None` when it
     /// cannot.
     pub(super) switch: Option<ModelSwitch>,
+    /// The context each model takes, for an agent that says it, and the
+    /// model the session started on.
+    windows: Vec<(String, u64)>,
+    started_on: Option<String>,
 }
 
 impl Offers {
@@ -492,7 +496,18 @@ impl Offers {
             fast_option: None,
             thinking: None,
             switch: None,
+            windows: Vec::new(),
+            started_on: None,
         }
+    }
+
+    /// The context `model`, or the one the session started on, takes.
+    pub(super) fn window(&self, model: Option<&str>) -> Option<u64> {
+        let model = model.or(self.started_on.as_deref())?;
+        self.windows
+            .iter()
+            .find(|(id, _)| id == model)
+            .map(|(_, window)| *window)
     }
 
     /// `initialize` was answered.
@@ -504,6 +519,12 @@ impl Offers {
 
     /// The session was made: its answer replaces every option.
     fn made(&mut self, offered: &Offered) {
+        self.windows = offered
+            .models
+            .iter()
+            .filter_map(|model| Some((model.id.clone(), model.context_window?)))
+            .collect();
+        self.started_on = offered.current.clone();
         self.fast_option = offered.fast.clone();
         self.thinking = offered.thinking.clone();
         self.switch = offered.switch.clone();
@@ -1551,26 +1572,33 @@ impl Actor {
         }
     }
 
-    /// Reads what a pi or omp session spent from its own log when ACP reports
-    /// no cost, one read at a time.
+    /// Reads what a pi, omp or Grok session spent from its own log when ACP
+    /// reports no cost, one read at a time.
     fn read_pi_cost(&mut self) {
-        if !matches!(self.agent.as_str(), "pi" | "omp") || self.reading_cost {
+        if !matches!(self.agent.as_str(), "pi" | "omp" | "grok") || self.reading_cost {
             return;
         }
 
         let Some(session) = &self.acp_session else {
             return;
         };
-        let is_omp = self.agent == "omp";
+        let agent = self.agent.clone();
         let id = Into::<beep_proto::SessionId>::into(&*session.0);
         self.reading_cost = true;
         self.replies.push(
             async move {
                 let read = tokio::task::spawn_blocking(move || {
-                    let sessions = if is_omp {
-                        crate::logs::found::omp::configured()?
+                    use crate::logs::found::{grok, omp, pi};
+
+                    if agent.as_str() == "grok" {
+                        let sessions = grok::configured()?;
+                        return crate::agents::spend::grok_session_cost(&sessions, id.as_ref());
+                    }
+
+                    let sessions = if agent.as_str() == "omp" {
+                        omp::configured()?
                     } else {
-                        crate::logs::found::pi::configured()?
+                        pi::configured()?
                     };
                     crate::agents::spend::pi_session_cost(&sessions, &id)
                 });

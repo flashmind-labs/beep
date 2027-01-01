@@ -170,6 +170,9 @@ pub enum SessionsRequest {
         /// decodes an unknown harness variant.
         #[serde(default)]
         omp: bool,
+        /// As `omp`, for `CustomAgentHarness::Grok`.
+        #[serde(default)]
+        grok: bool,
     },
     /// Sends what the user would want to hear about the node's sessions, as
     /// `Alert` replies, until the caller closes the stream: a question a

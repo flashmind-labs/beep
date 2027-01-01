@@ -60,7 +60,7 @@ import { agentKind } from "./agent-kind.ts";
 
 /// The harnesses whose sessions move (the others keep theirs in a database
 /// shared by all their sessions, and wait for later).
-const MOVABLE = new Set(["claude", "codex", "pi", "omp", "flsh", "agy"]);
+const MOVABLE = new Set(["claude", "codex", "pi", "omp", "grok", "flsh", "agy"]);
 
 /// Whether a session can be offered a move at all.
 export const canMove = (s: { agent: string }) => MOVABLE.has(s.agent);

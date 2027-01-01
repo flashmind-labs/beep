@@ -167,6 +167,7 @@ impl Reach {
             logs.codex.map(|codex| codex.join("archived_sessions")),
             logs.pi,
             logs.omp,
+            logs.grok,
             logs.flsh,
             // OpenCode's database, or its folder of them.
             logs.opencode,

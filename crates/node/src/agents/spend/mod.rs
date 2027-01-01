@@ -22,13 +22,13 @@ use tokio::{
 };
 use tokio_util::task::AbortOnDropHandle;
 
-pub(crate) use crate::logs::spend::pi_session_cost;
 use crate::logs::spend::{
     Roots, databases,
     ledger::{Database, LogFile, Stamp},
     scan,
     store::{Store, Write},
 };
+pub(crate) use crate::logs::spend::{grok_session_cost, pi_session_cost};
 
 use crate::{agents::limits::SPEND_GAP, events::Change, lock, logs::found::Agent, logs::unix_now};
 
