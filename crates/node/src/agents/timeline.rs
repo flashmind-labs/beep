@@ -337,8 +337,10 @@ impl TimelineLog {
             turn.title = None;
             turn.text.clear();
             turn.reply.clear();
-            turn.steers.clear();
-            turn.messages.clear();
+            turn.steers.iter_mut().for_each(|steer| steer.text.clear());
+            turn.messages
+                .iter_mut()
+                .for_each(|message| message.text.clear());
             true
         });
 

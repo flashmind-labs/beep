@@ -3,8 +3,8 @@ import { useStore } from "zustand";
 import { sendOnce } from "../../stores/agents/agentsend.ts";
 import { AG, AGENT_ACTIVE } from "../../stores/agents/agents-state.ts";
 import { openOf } from "../../stores/agents/conversation-state.ts";
-import { familyStore, refreshFamily, type Family } from "../../stores/agents/family.ts";
-import { hasTeam, teamLayout, type TeamLane, type TeamLayout, type TeamMessage } from "../../stores/agents/family-state.ts";
+import { familyStore, refreshFamily, showsTeam, type Family } from "../../stores/agents/family.ts";
+import { teamLayout, type TeamLane, type TeamLayout, type TeamMessage } from "../../stores/agents/family-state.ts";
 import { Segmented } from "../../ui/aria-kit.tsx";
 import { tokenCount } from "../../ui/format.ts";
 import { Button, EmptyPanel, NO_AUTO, Picker } from "../../ui/kit.tsx";
@@ -17,7 +17,7 @@ const VIEWS = [{ id: "chat", label: "Chat" }, { id: "team", label: "Team" }] as 
 /// The family of the page that shows session `session` of `machine`, when it has a team.
 function useTeam(machine: string, session: string): Family | null {
   return useStore(familyStore, family => family && family.open.machine_id === machine && family.open.session === session
-    && hasTeam(family.members, family.turns, family.root) && !AG.page?.session.assistant ? family : null);
+    && showsTeam(family) ? family : null);
 }
 
 export function TeamToggle({ machine, session }: { machine: string; session: string }) {
@@ -76,7 +76,7 @@ function TeamView({ family }: { family: Family }) {
         </Button>)}</div>
         <div className="agteam-detail">
           {shown && <><h3>{route(shown)} · {elapsed(shown.at - team.start)}</h3><p>{shown.text}</p></>}
-          {lane && <LaneDetail lane={lane} lead={lane.id === family.root.id} />}
+          {lane && <LaneDetail lane={lane} open={lane.id === family.open.session} />}
         </div>
       </div>
     </>}
@@ -87,17 +87,18 @@ function TeamView({ family }: { family: Family }) {
 /// The project a member works in, when it is another one than the lead's.
 const otherProject = (lane: TeamLane) => lane.row?.parent?.independent ? sessionProject(lane.row)?.label ?? null : null;
 
-function LaneDetail({ lane, lead }: { lane: TeamLane; lead: boolean }) {
+/// A lane's use; `open` says its chat is the page's own.
+function LaneDetail({ lane, open }: { lane: TeamLane; open: boolean }) {
   const row = lane.row, project = otherProject(lane);
-  const open = () => {
-    if (lead) familyStore.setState({ view: "chat" });
+  const openChat = () => {
+    if (open) familyStore.setState({ view: "chat" });
     else if (row) openSession(row, { back: AG.back });
   };
 
   return <>
     <h3>{lane.name}{project && <span className="agteam-tag">{project}</span>}</h3>
     <p className="agteam-used">{[lane.tokens === null ? null : `${tokenCount(lane.tokens)} tok`, `${lane.turns} ${lane.turns === 1 ? "turn" : "turns"}`].filter(Boolean).join(" · ")}</p>
-    {row && <Button small onClick={open}>Open chat</Button>}
+    {row && <Button small onClick={openChat}>Open chat</Button>}
   </>;
 }
 

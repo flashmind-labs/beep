@@ -39,6 +39,8 @@ export interface FamilyAnswer {
   turns: TimelineTurn[];
   /// The node cut members or turns.
   more: boolean;
+  /// The machines whose node is too old to give a family.
+  outdated: string[];
 }
 
 /// An `agent_family` answer; null when it is none.
@@ -46,7 +48,10 @@ export function familyAnswer(value: unknown): FamilyAnswer | null {
   if (typeof value !== "object" || value === null || !("agents" in value) || !Array.isArray(value.agents)) return null;
   const turns = "turns" in value && Array.isArray(value.turns) ? value.turns.filter(isTurn) : [];
 
-  return { agents: value.agents.filter(isMember), turns, more: "more" in value && value.more === true };
+  const behind = "needs_update" in value && Array.isArray(value.needs_update) ? value.needs_update : [];
+  const outdated = behind.flatMap(node => typeof node === "object" && node !== null && "machine_id" in node && typeof node.machine_id === "string" ? [node.machine_id] : []);
+
+  return { agents: value.agents.filter(isMember), turns, more: "more" in value && value.more === true, outdated };
 }
 
 /// The top of a session's chain, as the link on it or on its row names it;
@@ -166,7 +171,7 @@ export function teamLayout(root: FamilyRoot, members: readonly AgentSession[], k
     if (to === 0) continue;
     turn.messages.forEach((message, i) => messages.push({ key: `${key}\nsent${i}`, at: turn.at + message.at, from: laneOf.get(bare(message.from)) ?? null, to, user: false, text: message.text }));
 
-    if (turn.from !== "agent" || turn.stop !== "end_turn" || !turn.reply || turn.ended_at === null) continue;
+    if (turn.from !== "agent" || turn.stop !== "end_turn" || turn.ended_at === null) continue;
     const parent = lanes[to].row?.parent?.id ?? turn.messages[0]?.from ?? root.id;
     messages.push({ key: `${key}\nreply`, at: turn.ended_at, from: to, to: laneOf.get(bare(parent)) ?? 0, user: false, text: turn.reply });
   }

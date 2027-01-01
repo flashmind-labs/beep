@@ -14,6 +14,7 @@ export interface Family {
   agents: FamilyMember[];
   turns: TimelineTurn[];
   more: boolean;
+  outdated: string[];
   /// Unix seconds of the last answer: where a running turn's span ends.
   answeredAt: number;
   /// The live rows and kept members of this family.
@@ -30,6 +31,11 @@ let seen: AgentSession[] = [];
 /// Called when an answer changed the kept members.
 export const familyRead = new Set<() => void>();
 
+/// Whether the page offers its Team view: it has a member, it is not the
+/// assistant's, and the lead's node records turns.
+export const showsTeam = (family: Family) => hasTeam(family.members, family.turns, family.root)
+  && !AG.page?.session.assistant && !family.outdated.includes(family.root.machine_id);
+
 /// The live rows and the kept members of the open page's family.
 export const familyRows = () => mergeFamily(sessions, familyStore.getState()?.agents ?? []);
 
@@ -43,7 +49,7 @@ export function familyMembers(page: AgentPage): readonly FamilyMember[] {
 
   const root = familyRoot(familyRows(), page.session);
   seen = sessions;
-  familyStore.setState({ open, root, agents: [], turns: [], more: false, answeredAt: 0, members: familyOf(sessions, root), view: "chat" }, true);
+  familyStore.setState({ open, root, agents: [], turns: [], more: false, outdated: [], answeredAt: 0, members: familyOf(sessions, root), view: "chat" }, true);
   void ask(open, null);
 
   return [];
@@ -74,6 +80,7 @@ async function ask(open: OpenAgent, machine: string | null) {
     agents,
     turns: [...family.turns.filter(turn => !answered.has(turn.machine_id)), ...answer.turns],
     more: machine === null ? answer.more : family.more || answer.more,
+    outdated: machine === null ? answer.outdated : [...new Set([...family.outdated, ...answer.outdated])],
     answeredAt: Math.floor(Date.now() / 1000),
     members: familyOf(mergeFamily(sessions, agents), root),
   });

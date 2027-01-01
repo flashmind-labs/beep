@@ -5,8 +5,7 @@
 import { lazy, memo, Suspense, useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "zustand";
-import { familyStore } from "../../stores/agents/family.ts";
-import { hasTeam } from "../../stores/agents/family-state.ts";
+import { familyStore, showsTeam } from "../../stores/agents/family.ts";
 import { onPhone, primaryModifier } from "../../ui/platform.ts";
 import { Icon } from "../../ui/icons.tsx";
 import { Button, useMobileLayout } from "../../ui/kit.tsx";
@@ -200,7 +199,7 @@ function PaneView({ view }: { view: DockView }) {
 
 function SubagentsPane({ hidden }: { hidden: boolean }) {
   const rows = useStore(paneModel, s => s.subs);
-  const team = useStore(familyStore, family => !!family && hasTeam(family.members, family.turns, family.root));
+  const team = useStore(familyStore, family => !!family && showsTeam(family));
   const phone = useMobileLayout();
   return <div className="agpview subs" hidden={hidden}>{team && !phone && <Button look="quiet" small className="agteam-open" onClick={() => familyStore.setState({ view: "team" })}>Open Team</Button>}<SubagentsView rows={rows} /></div>;
 }
