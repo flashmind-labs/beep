@@ -124,10 +124,14 @@ pub(crate) async fn redeem(
         Reply::Welcome { mut ops, addrs } => {
             // The reply has no state entries, so it cannot say which nodes are companions.
             // Sync sends each companion's observer flag before its device, so other
-            // nodes are learned there.
+            // nodes are learned there. Sync refuses an add by a removed desktop, so
+            // those stay.
+            let (all, _) = Devices::from_ops(&ops)?;
             ops.retain(|op| {
                 op.added_device().is_none_or(|device| {
-                    device.kind != DeviceKind::Node || device.id == endpoint.id()
+                    device.kind != DeviceKind::Node
+                        || device.id == endpoint.id()
+                        || !all.is_desktop(op.author)
                 })
             });
             let (devices, _) = Devices::from_ops(&ops)?;

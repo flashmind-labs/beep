@@ -740,6 +740,19 @@ async fn companion_nodes_stay_observers_without_admin_rights() {
 }
 
 #[tokio::test]
+async fn a_new_device_learns_a_node_added_by_a_desktop_removed_since() {
+    let studio = create("Studio").await;
+    let laptop = join(&studio, DeviceKind::Desktop, "Laptop").await;
+    until(&studio.mesh, |mesh| mesh.is_member(laptop.id())).await;
+    let node = join(&laptop, DeviceKind::Node, "Build box").await;
+    until(&studio.mesh, |mesh| mesh.is_member(node.id())).await;
+    studio.mesh.remove(laptop.id()).await.expect("removed");
+
+    let late = join(&studio, DeviceKind::Desktop, "Late").await;
+    assert!(late.mesh.is_member(node.id()));
+}
+
+#[tokio::test]
 async fn forgetting_also_removes_a_mesh_folder_from_before_the_move() {
     let dir = TempDir::new().expect("temp dir");
     let old = dir.path().join("mesh");
