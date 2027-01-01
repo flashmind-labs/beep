@@ -143,8 +143,6 @@ pub enum Tool {
     /// A paired companion answers an open question, option form or plan prompt
     /// in a session. A node from before reads it as `Unknown` and refuses it.
     AnswerAgent,
-    /// Project-scoped discovery and messaging between paired code hosts.
-    ProjectChat,
     /// A tool a newer node calls that this one does not know.
     #[serde(other)]
     Unknown,

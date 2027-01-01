@@ -12,8 +12,7 @@ import type { PaneTarget } from "../bar/pane.ts";
 import { keepWindowSession, mainTarget, route, type Alone, type CenterTarget, type WindowScope } from "../../stores/project/projectwindow.ts";
 import { sessions } from "../../stores/agents/sessions.ts";
 import { shortName } from "../../stores/project/agent.ts";
-import { ProjectLibrary } from "../../screens/project/library.tsx";
-import { state, homeDataChanged, type Location, type ViewHead, type CenterView, type ViewName } from "../../stores/center/state.ts";
+import { type Location, type ViewHead, type CenterView, type ViewName } from "../../stores/center/state.ts";
 import { drawRail, drawSide, openingChat } from "./sidebar.tsx";
 import { openProjects } from "../../parts/project/addflow.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
@@ -24,7 +23,7 @@ import { homeView } from "../../screens/center/home.tsx";
 import { TerminalsPage, terminalsView } from "../../screens/terminals/view.tsx";
 import { TimelinePage, timelineView } from "../../screens/timeline/view.tsx";
 import { PluginPage, pluginView } from "../../screens/plugins/view.tsx";
-import { boxOf, drawPage, drawTop, toMain, go, goTo, keepBox, nav, pages, setWindowAlone, shown, windowAlone, aloneProject, currentLocation, headWanted, wanted, PAGES, type Page } from "../../parts/center/nav.ts";
+import { boxOf, drawTop, toMain, go, goTo, keepBox, nav, pages, setWindowAlone, shown, windowAlone, aloneProject, currentLocation, headWanted, wanted, PAGES, type Page } from "../../parts/center/nav.ts";
 import { PageTiming, pageName } from "../../stores/center/page-timing.ts";
 import { S } from "../../stores/bar/core.ts";
 import { isStarting } from "../../stores/agents/starting-state.ts";
@@ -35,14 +34,6 @@ import { shell } from "../../parts/center/window-shell.tsx";
 import { EASE_OUT, swipePlaying, type Swipe } from "../../ui/motion.ts";
 
 let loadedProjects: typeof import("../../screens/project/page.tsx") | null = null;
-const communicationView: CenterView<"communication"> = {
-  title: "Communication",
-  mount() { drawPage("communication"); },
-};
-homeDataChanged.follow(() => {
-  if (currentLocation()?.view === "communication") drawPage("communication");
-});
-
 const projectsView: CenterView<"projects"> = {
   title: () => loadedProjects ? (typeof loadedProjects.projectsView.title === "function" ? loadedProjects.projectsView.title() : { title: loadedProjects.projectsView.title ?? "Projects" }) : { title: "Projects" },
   async mount(el, arg) {
@@ -62,7 +53,6 @@ function viewOf(name: ViewName): CenterView {
     case "projects": return projectsView;
     case "instructions": return instructionsView;
     case "providers": return providersView;
-    case "communication": return communicationView;
     case "terminals": return terminalsView;
     case "timeline": return timelineView;
     case "plugin": return pluginView;
@@ -94,7 +84,6 @@ const PageBox = memo(function PageBox({ name, hidden, drawn }: { name: Page; hid
 const PageContent = memo(function PageContent({ name }: { name: Page; drawn: number }) {
   switch (name) {
     case "projects": return loadedProjects ? <loadedProjects.ProjectsPage /> : null;
-    case "communication": return <div className="cc-view"><ProjectLibrary communication machines={state.home?.machines ?? []} /></div>;
     case "terminals": return <TerminalsPage />;
     case "timeline": return <TimelinePage />;
     case "plugin": return <PluginPage />;

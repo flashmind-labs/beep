@@ -2,7 +2,8 @@
 import { useState } from "react";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
-import { invoke, openUrl, hostName } from "../../ui/tauri.ts";
+import { invoke, openUrl, hostName, nativeSessions } from "../../ui/tauri.ts";
+import { isMobile } from "../../ui/platform.ts";
 import { Dropdown } from "../../ui/dropdown.tsx";
 import { Button, ChipToggle } from "../../ui/kit.tsx";
 import { FindField, Segmented } from "../../ui/aria-kit.tsx";
@@ -148,7 +149,7 @@ function page(home: HomeView) {
   const issues = git?.items.filter(item => item.kind === "issue") ?? [];
   const tabs: { key: HomeTab; label: string; count: number | null; on: boolean }[] = [
     { key: "overview", label: "Board", count: null, on: true },
-    { key: "projects", label: "Projects", count: null, on: true },
+    { key: "projects", label: "Projects", count: null, on: nativeSessions() && !isMobile() },
     { key: "prs", label: "PRs", count: prs.length, on: gitOn },
     { key: "issues", label: "Issues", count: issues.length, on: gitOn },
     { key: "machines", label: "Machines", count: null, on: !!machines },

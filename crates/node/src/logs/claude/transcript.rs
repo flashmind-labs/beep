@@ -190,10 +190,10 @@ impl Digest {
         // A resumed Claude starts in the session's launch folder, so only a
         // tool line moves the folder: a restart alone must not leave the
         // worktree the session works in.
-        if let Some(cwd) = value["cwd"].as_str() {
-            if self.said.cwd.is_none() || runs_tool(&value) {
-                self.said.cwd = Some(cwd.to_owned());
-            }
+        if let Some(cwd) = value["cwd"].as_str()
+            && (self.said.cwd.is_none() || runs_tool(&value))
+        {
+            self.said.cwd = Some(cwd.to_owned());
         }
         match value["type"].as_str().unwrap_or("") {
             "user" => self.user(&value),

@@ -23,7 +23,6 @@ interface ViewArgs {
   projects: ProjectsArg | null;
   providers: ProvidersArg | null;
   instructions: InstructionsArg | null;
-  communication: null;
   terminals: null;
   timeline: TimelineArg | null;
   plugin: PluginViewArg | null;

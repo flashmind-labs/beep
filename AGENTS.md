@@ -97,6 +97,7 @@ reference in the issue. Use `just reports`, `just report <reference>` and
 | `crates/projects` | Git and project operations shared by node and desktop |
 | `crates/proto` | Wire types, framing and the lenient MessagePack reader |
 | `crates/plugins` | Plugin runtime and host API |
+| `crates/sdk` | `beep-companion`, the CLI and MCP server for assistants outside Beep, and its skill |
 | `crates/report`, `crates/server` | Report collection and redaction, and the report receiver |
 | `apps/desktop/src` | React UI in layers: `shell` (windows and routers), `screens`, `parts`, `stores` (tested logic in `*-state.ts`), `ui` |
 | `apps/desktop/src-tauri/src` | The Tauri host of `crates/app` (`host.rs`): windows, tray, hotkeys, updates, microphone media, the voice window and system notifications |
@@ -140,6 +141,10 @@ reference in the issue. Use `just reports`, `just report <reference>` and
 
 ## Code conventions
 
+- Before you build a feature, find what already does the job and extend it.
+  Assistants and CLIs outside Beep use `beep-companion`. Agents message each
+  other with `list_agents` and `send_to_agent`. Do not add another client,
+  socket, key file or message format for either.
 - Reuse existing components, helpers, styles and libraries. Share logic
   when two callers need it. Remove code the change makes unused.
 - Keep related declarations together in existing modules. Avoid forwarding

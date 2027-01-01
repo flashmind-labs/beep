@@ -212,7 +212,7 @@ pub(crate) use session::Session;
 /// to the daemon, so they outlive the streams and the connection.
 pub struct Agents {
     /// Who works in which folder here, shared with sync.
-    pub(crate) occupancy: Occupancy,
+    occupancy: Occupancy,
     pub events: crate::events::Hub,
     /// The agents it can start, how their adapters stand and the user's
     /// settings for them.

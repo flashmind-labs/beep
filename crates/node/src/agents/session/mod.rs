@@ -185,10 +185,6 @@ async fn follow_parent(mut parent: watch::Receiver<Live>, orders: crate::actor::
 }
 
 impl Session {
-    pub(crate) fn root_pid(&self) -> Option<u32> {
-        watched::read(&self.live, |live| live.root_pid)
-    }
-
     /// The id the session goes by in links: the agent's own when it has one,
     /// which outlives a restart.
     pub(crate) fn link_name(&self) -> SessionId {

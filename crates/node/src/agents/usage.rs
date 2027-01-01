@@ -168,6 +168,8 @@ impl Usage {
         match read {
             Ok(Some(mut plan)) => {
                 if name == "agy" {
+                    // Only macOS profiles hold something to release first.
+                    #[cfg(target_os = "macos")]
                     drop(_lease);
                     plan.email = self.agy_email(account.as_ref()).await;
                 }

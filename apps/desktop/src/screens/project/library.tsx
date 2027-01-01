@@ -1,4 +1,3 @@
-import { Communication, coordination, relay, type Contact } from "./communication.tsx";
 import { plural } from "../../ui/format.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
 import { projectWindowProps, setProjectOnTop } from "../../parts/project/projectops.ts";
@@ -105,7 +104,7 @@ function naming(id: string, label: string, title: string): MenuItem[] {
   return items;
 }
 
-export function ProjectLibrary({ machines, sidebar, communication = false }: { machines: MachineCard[]; sidebar?: Sidebar; communication?: boolean }) {
+export function ProjectLibrary({ machines, sidebar }: { machines: MachineCard[]; sidebar?: Sidebar }) {
   const inSidebar = useStore(librarySidebar);
   const history = useStore(nativeHistory);
   const [live, setLive] = useState(sessions);
@@ -177,12 +176,6 @@ export function ProjectLibrary({ machines, sidebar, communication = false }: { m
       : active.status === "working" ? "Working" : active.status === "asking" ? "Needs you"
       : active.status === "idle" || active.status === "waiting" ? "Ready" : "Connected";
   }
-  const contacts: Contact[] = folders.flatMap(p => p.chats.map(row => ({
-    row, status: statusOf(row), group: p.name, name: chatName(row), project: projectLabel(p), online: machines.some(m => m.id === row.machine_id && m.online),
-  })));
-  const archived = new Set(folders.filter(isClosed).flatMap(p => p.chats));
-  const destinations = contacts.filter(c => !closedChat(c.row) && !archived.has(c.row));
-  if (communication) return <Communication contacts={contacts} destinations={destinations} />;
   const query = filter.trim().toLowerCase();
   const matches = (s: string | null | undefined) => s?.toLowerCase().includes(query);
   const visible = folders.flatMap(p => {
@@ -212,14 +205,6 @@ export function ProjectLibrary({ machines, sidebar, communication = false }: { m
     const running = !!current && machines.some(m => m.id === row.machine_id && m.online) && sessionOffers(current).close;
     const items: MenuItem[] = [
       ...naming(id, title, "Rename chat"),
-      { label: "Send to agent…", on: () => {
-        const source = contacts.find(c => c.row === row);
-        if (source) relay(source, destinations);
-      } },
-      { label: "Agent messaging", on: () => {
-        const source = contacts.find(c => c.row === row);
-        if (source) coordination(source, destinations);
-      } },
       { label: "Copy session ID", on: () => void writeClipboard(row.id) },
       { kind: "separator" },
       { label: detached ? "Return to project" : "Move to Unfiled", on: () => change("detach:" + id, detached ? null : "1") },

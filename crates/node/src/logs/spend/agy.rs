@@ -25,6 +25,7 @@ const GENERATIONS: &str = "SELECT data FROM gen_metadata ORDER BY idx LIMIT ?1 O
 const GENERATION_COUNT: &str = "SELECT COUNT(*) FROM gen_metadata";
 const STEP: &str = "SELECT metadata FROM steps WHERE idx = ?1";
 
+#[cfg(unix)]
 pub(crate) fn last_input(database: &Path) -> Option<(String, u64)> {
     let conn = open_database(database).ok()?;
     let mut stmt = conn

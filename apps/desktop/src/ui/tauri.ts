@@ -1,5 +1,6 @@
 // Tauri's global API (`withGlobalTauri`), typed for the pages.
 import { create } from "zustand";
+import { APPLE, onPhone } from "./platform.ts";
 
 /// A channel Rust streams events into, passed as an `invoke` argument.
 interface TauriChannel<T> {
@@ -149,6 +150,8 @@ const capabilitiesLoaded = core.invoke<unknown>("build_capabilities").then(capab
 
 /// Whether the page runs on the computer whose files these are, so it can open and show them.
 export const nativeFiles = () => useBuildCapabilities.getState().native_files;
+/// Whether this app can read and drive chats started outside Beep: only the Mac app can.
+export const nativeSessions = () => APPLE && !onPhone() && useBuildCapabilities.getState().app_window;
 
 /// Whether the page gets the keys a browser keeps in a tab: in the app's window, and in a
 /// window of its own.

@@ -403,9 +403,8 @@ function NativeField(props: SessionFieldProps) {
       <Button onClick={() => { setChecked(null); setError(""); setAttempt(n => n + 1); }}>Retry</Button>
     </div></>;
   }
-  if (live === null) return <div className="dmuted dbanner dtakeover">{error
-    ? <><span>{error}</span><Button onClick={() => { setError(""); setAttempt(n => n + 1); }}>Retry</Button></>
-    : <><Spinner />Checking {props.name}…</>}</div>;
+  // A Windows or older node cannot check for an owner: the usual field stays.
+  if (live === null) return error ? <StandardField {...props} /> : <div className="dmuted dbanner dtakeover"><Spinner />Checking {props.name}…</div>;
 
   if (agent !== "codex" || typeof live === "object") {
     const pane = typeof live === "object" ? live : null;

@@ -13,7 +13,7 @@ import { windowHost } from "./window-shell.tsx";
 import { windowHistory } from "../../stores/center/window-router.ts";
 
 /// The pages after Home and the pane, in the order their boxes follow them in `#main`.
-export const PAGES = ["projects", "instructions", "providers", "terminals", "communication", "timeline", "plugin"] as const;
+export const PAGES = ["projects", "instructions", "providers", "terminals", "timeline", "plugin"] as const;
 export type Page = typeof PAGES[number];
 
 /// The page `goTo` asks for. views.tsx follows it, opens the page and records in `nav.opened`
@@ -67,7 +67,7 @@ const boxes = new Map<Page, HTMLElement>();
 export const keepBox = Object.fromEntries(PAGES.map(name => [name, (el: HTMLDivElement | null) => { if (el) boxes.set(name, el); else boxes.delete(name); }]));
 /// How often each page drew; 0 leaves its box empty.
 export const shown = createStore<{ drawn: Record<Page, number> }>(() => ({
-  drawn: { projects: 0, instructions: 0, providers: 0, terminals: 0, communication: 0, timeline: 0, plugin: 0 },
+  drawn: { projects: 0, instructions: 0, providers: 0, terminals: 0, timeline: 0, plugin: 0 },
 }));
 
 /// Draws page `name` in its box again, or empties the box.
@@ -150,7 +150,6 @@ export function drawTop() {
 export function go(...[name, arg]: NavigationArgs): boolean {
   switch (name) {
     case "home": return goTo({ view: name, arg: null });
-    case "communication":
     case "terminals": return goTo({ view: name, arg: null });
     case "timeline": return goTo({ view: name, arg: arg ?? null });
     case "pane": return goTo({ view: name, arg: arg ?? null });

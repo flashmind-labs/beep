@@ -40,7 +40,7 @@ import { drawModelPill } from "./modelpill.tsx";
 
 import { interruptAgent, readOutbox, sendAgentMessage, sendPrompt, steerMessage } from "./messages.ts";
 import type { ChatBody } from "../../ui/turn.ts";
-import { invoke, listen } from "../../ui/tauri.ts";
+import { invoke, listen, nativeSessions } from "../../ui/tauri.ts";
 import { perfFresh } from "../../ui/perf.ts";
 import { onShownChange, paneShown } from "../../ui/active.ts";
 import { onPhone } from "../../ui/platform.ts";
@@ -203,7 +203,7 @@ export function drawAgentFrame(inPlace = false, kept: ChatBody | null = null) {
   const usage = page.usage ? sessionUsage(page.usage) : null, placed = mode === "writable" || mode === "native";
   const head = <SessionHead agent={s.agent} {...headText(s)} openProject={project?.open ?? null} windowProps={project ? projectWindowProps(project.name) : null} cwd={s.cwd} machine={s.machine_name} machineId={s.machine_id} session={s.id} usage={usage} placed={placed} moveKey={agentKey(s)} saveTitle={starting ? null : saveTitle}
     showChanges={() => showChanges(false)} menu={event => openHeadMenu(event.nativeEvent, AG.page?.session ?? s)} />;
-  const nativeAgent = s.external && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(s.id) && mode !== "native" && !starting
+  const nativeAgent = nativeSessions() && s.external && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(s.id) && mode !== "native" && !starting
     && (s.agent === "codex" || s.agent === "claude" || s.agent === "agy") ? s.agent : null;
   const nativeSent = () => {
     const owner = AG.open;

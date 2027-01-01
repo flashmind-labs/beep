@@ -468,9 +468,9 @@ async fn codex(id: &str, action: Action<'_>) -> anyhow::Result<bool> {
         };
         exchange(socket, id, action).await
     };
-    Ok(timeout(Duration::from_secs(10), request)
+    timeout(Duration::from_secs(10), request)
         .await
-        .context("Codex didn’t respond. Check the original chat before retrying.")??)
+        .context("Codex didn’t respond. Check the original chat before retrying.")?
 }
 
 async fn exchange(socket: UnixStream, id: &str, action: Action<'_>) -> anyhow::Result<bool> {

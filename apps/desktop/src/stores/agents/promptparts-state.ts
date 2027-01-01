@@ -11,30 +11,16 @@ import { linkedModel, linkedSession } from "./nesting-state.ts";
 export type PromptPart =
   | { kind: "user"; text: string }
   | { kind: "context"; text: string }
-  | { kind: "session"; id: string; name: string; text: string; messageId?: string; parent?: string }
+  | { kind: "session"; id: string; name: string; text: string }
   | { kind: "child"; id: string; name: string; state: string; text: string };
 
-const OPEN = /<(msg|system-reminder|beep-context|from-session|beep-child|cross-session-message|agent-message)([ >])/g;
+const OPEN = /<(system-reminder|beep-context|from-session|beep-child|cross-session-message|agent-message)([ >])/g;
 
 const unescape = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
 function attribute(head: string, name: string) {
   const m = head.match(new RegExp(` ${name}="([^"]*)"`));
   return m ? unescape(m[1]) : "";
-}
-
-// Render old session tags too. Pasted messages never trigger automatic replies.
-type RelaySource = { id: string; project: string; provider: string; live: boolean };
-
-function xml(value: string) {
-  return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "�")
-    .replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
-export function relayMessage(source: RelaySource, messageId: string, text: string): string {
-  const provider = source.provider === "agy" ? "antigravity" : source.provider;
-  const from = xml(source.project + "/" + provider + ":" + source.id).replace(/[\r\n\t]/g, " ");
-  return `<msg from="${from}" id="${xml(messageId)}" via="${source.live ? "relay" : "history"}">${xml(text)}</msg>`;
 }
 
 export function promptParts(text: string): PromptPart[] {
@@ -58,23 +44,6 @@ export function promptParts(text: string): PromptPart[] {
     const end = body.indexOf(close);
     const inner = (end < 0 ? body : body.slice(0, end)).trim();
     rest = end < 0 ? "" : body.slice(end + close.length);
-    if (tag === "msg") {
-      const from = attribute(head, "from");
-      const split = from.lastIndexOf(":");
-      if (!from || !attribute(head, "id") || end < 0) {
-        user(body === "" || end < 0 ? "<msg" + head + ">" + body : "<msg" + head + ">" + inner + close);
-        continue;
-      }
-      const label = split < 0 ? from : from.slice(0, split);
-      parts.push({ kind: "session", id: from.slice(split + 1), name: (attribute(head, "via") ? "User relay · " : "") + label,
-        messageId: attribute(head, "id"), parent: attribute(head, "reply"), text: unescape(inner) });
-      continue;
-    }
-    if (tag === "from-session" && attribute(head, "protocol") === "beep/1") {
-      parts.push({ kind: "session", id: attribute(head, "id"), name: attribute(head, "name"),
-        messageId: attribute(head, "message-id"), parent: attribute(head, "in-reply-to"), text: unescape(inner) });
-      continue;
-    }
     parts.push(tag === "system-reminder" || tag === "beep-context"
       ? { kind: "context", text: inner }
       : tag === "beep-child"
@@ -88,7 +57,7 @@ export function promptParts(text: string): PromptPart[] {
 // Some imported session titles were taken from the first tagged prompt.
 export function sessionMessageTitle(name: string): string {
   const title = name.trim();
-  if (!/^<(msg|from-session|beep-child|system-reminder|beep-context)([ >]|$)/.test(title)) return title;
+  if (!/^<(from-session|beep-child|system-reminder|beep-context)([ >]|$)/.test(title)) return title;
 
   const part = promptParts(title)[0];
   if (part?.kind === "session" || part?.kind === "child") {

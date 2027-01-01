@@ -158,7 +158,7 @@ export function route(scope: WindowScope | null, page: Location): Route {
 }
 
 /// What the main window is asked to show (`CenterTarget` in center.rs).
-export type CenterTarget = "home" | "settings" | "instructions" | "providers" | "terminals" | "communication" | "timeline" | "machines" | "usage" | "report"
+export type CenterTarget = "home" | "settings" | "instructions" | "providers" | "terminals" | "timeline" | "machines" | "usage" | "report"
   | { agent: AgentTarget } | { projects: { project: string | null; tile?: string | null; run?: { id: number; host: string } | null } } | { notice: { session: string | null } };
 
 /// A coding agent session for the main window, every field filled as
@@ -184,7 +184,7 @@ interface AgentTarget {
 /// fall back to Home, as the native window protocol cannot represent them.
 export function mainTarget(page: Location): CenterTarget {
   switch (page.view) {
-    case "home": case "instructions": case "providers": case "terminals": case "communication": case "timeline": return page.view;
+    case "home": case "instructions": case "providers": case "terminals": case "timeline": return page.view;
     case "projects": return { projects: { project: page.arg?.project ?? null, ...(page.arg?.tile ? { tile: page.arg.tile } : {}), run: page.arg?.run ?? null } };
     case "pane": return paneTarget(page.arg);
     case "plugin": return "home";

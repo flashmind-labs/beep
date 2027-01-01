@@ -33,7 +33,6 @@ const CONTEXT: &str = "system-reminder";
 const CONTEXT_CLOSE: &str = "</system-reminder>";
 /// What Beep wrapped its context in before `CONTEXT`.
 const OLD_CONTEXT: &str = "beep-context";
-const MSG: &str = "msg";
 const FROM_SESSION: &str = "from-session";
 const CHILD: &str = "beep-child";
 /// What another Claude Code session sends with its own `SendMessage`, and
@@ -72,8 +71,6 @@ pub enum Part<'a> {
     Context(&'a str),
     /// What another session sent.
     Session {
-        // Preserve structured headers through transcript compaction.
-        header: Option<(&'a str, &'a str)>,
         id: String,
         name: String,
         text: &'a str,
@@ -104,52 +101,6 @@ pub(crate) fn from_session(id: &str, name: &str, text: &str) -> String {
     )
 }
 
-/// Preserve routing metadata on the mesh. Only the compact return address,
-/// message ID and optional parent cross the model context boundary.
-#[cfg(feature = "host")]
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct ProjectMessage {
-    pub message_id: uuid::Uuid,
-    pub in_reply_to: Option<uuid::Uuid>,
-    pub project: String,
-    pub provider: Option<String>,
-}
-
-#[cfg(feature = "host")]
-impl ProjectMessage {
-    pub fn compact_id(id: uuid::Uuid) -> String {
-        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-        format!("m{}", URL_SAFE_NO_PAD.encode(id.as_bytes()))
-    }
-
-    pub fn render(&self, from: &str, text: &str) -> String {
-        let address = match self.provider.as_deref() {
-            Some(provider) => format!("{}/{provider}:{from}", self.project),
-            None => from.to_owned(),
-        };
-        let sender = escape(&address.replace(
-            |c: char| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'),
-            " ",
-        ));
-        let id = Self::compact_id(self.message_id);
-        let reply = self
-            .in_reply_to
-            .map(|parent| format!(" reply=\"{}\"", Self::compact_id(parent)))
-            .unwrap_or_default();
-        let body = text.replace(
-            |c: char| {
-                (c < ' ' && !matches!(c, '\n' | '\r' | '\t'))
-                    || matches!(c, '\u{fffe}' | '\u{ffff}')
-            },
-            "�",
-        );
-        format!(
-            "<msg from=\"{sender}\" id=\"{id}\"{reply}>{}</msg>",
-            escape(&body)
-        )
-    }
-}
-
 /// `text` from a teammate's agent `id`, called `name`, as `from_session`
 /// gives it, with every tag of Beep's in the text neutralised, opening or
 /// closing, in any case and spacing: it is not this user's, and must not
@@ -161,7 +112,6 @@ pub(crate) fn from_teammate(id: &str, name: &str, text: &str) -> String {
             CONTEXT,
             OLD_CONTEXT,
             FROM_SESSION,
-            MSG,
             CHILD,
             CLAUDE_SESSION,
             CLAUDE_AGENT,
@@ -194,7 +144,6 @@ pub fn parts(text: &str) -> Vec<Part<'_>> {
             CONTEXT,
             OLD_CONTEXT,
             FROM_SESSION,
-            MSG,
             CHILD,
             CLAUDE_SESSION,
             CLAUDE_AGENT,
@@ -230,26 +179,12 @@ pub fn parts(text: &str) -> Vec<Part<'_>> {
                 state: attribute(head, "state"),
                 text: inner,
             },
-            MSG => {
-                let from = attribute(head, "from");
-                let (name, id) = from.rsplit_once(':').unwrap_or((&from, &from));
-                Part::Session {
-                    header: Some((MSG, head)),
-                    id: id.to_owned(),
-                    name: name.to_owned(),
-                    text: inner,
-                }
-            }
             FROM_SESSION => Part::Session {
-                header: head
-                    .contains(" protocol=\"beep/1\"")
-                    .then_some((FROM_SESSION, head)),
                 id: attribute(head, "id"),
                 name: attribute(head, "name"),
                 text: inner,
             },
             _ => Part::Session {
-                header: None,
                 id: attribute(head, "from"),
                 name: attribute(head, "from-name"),
                 text: inner,
@@ -267,17 +202,7 @@ pub(crate) fn join(parts: &[Part<'_>]) -> String {
         .map(|part| match part {
             Part::User(text) => (*text).to_owned(),
             Part::Context(text) => context(&cut(text, MAX_CONTEXT)),
-            Part::Session {
-                header: Some((tag, head)),
-                text,
-                ..
-            } if *tag == MSG => format!("<msg{head}>{text}</msg>"),
-            Part::Session {
-                header: Some((_, head)),
-                text,
-                ..
-            } => format!("<{FROM_SESSION}{head}>\n{text}\n</{FROM_SESSION}>"),
-            Part::Session { id, name, text, .. } => from_session(id, name, text),
+            Part::Session { id, name, text } => from_session(id, name, text),
             Part::Child {
                 id,
                 name,
@@ -467,21 +392,6 @@ fn open_at(text: &str, tag: &str) -> Option<usize> {
 
     while let Some(found) = text[from..].find(&open) {
         let at = from + found;
-
-        if tag == MSG {
-            let rest = &text[at + open.len()..];
-            if let Some((head, body)) = rest.split_once('>')
-                && !attribute(head, "from").is_empty()
-                && !attribute(head, "id").is_empty()
-                && body.contains("</msg>")
-                && head.starts_with(' ')
-                && !head.contains('<')
-            {
-                return Some(at);
-            }
-            from = at + open.len();
-            continue;
-        }
 
         match text[at + open.len()..].chars().next() {
             Some('>' | ' ') => return Some(at),
