@@ -10,7 +10,7 @@ use crate::logs::{
 };
 use anyhow::{Context, Result};
 use beep_proto::{
-    SessionId,
+    AccountName, SessionId,
     node::agent::{Entry, EntryKind},
 };
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -33,7 +33,7 @@ impl Begin {
             return Ok(());
         }
 
-        let Some((agent, root)) = destination(kind) else {
+        let Some((agent, root)) = destination(kind, self.account.as_ref()) else {
             // Database-backed agents and remote adapters own their stores.
             // Send history as quoted data with the new prompt, never as system instructions.
             self.context = Some(prompt_history(&self.earlier));
@@ -58,7 +58,7 @@ impl Begin {
     }
 }
 
-fn destination(kind: &AgentKind) -> Option<(Agent, PathBuf)> {
+fn destination(kind: &AgentKind, account: Option<&AccountName>) -> Option<(Agent, PathBuf)> {
     if kinds::in_wsl(kind) {
         return None;
     }
@@ -70,7 +70,10 @@ fn destination(kind: &AgentKind) -> Option<(Agent, PathBuf)> {
             .map(PathBuf::from)
     };
     let root = match agent {
-        Agent::Claude => dir("CLAUDE_CONFIG_DIR")
+        // An extra account's CLI reads its own folder, whatever the kind sets.
+        Agent::Claude => account
+            .and_then(|name| super::profiles::selected("claude", name).ok().flatten())
+            .or_else(|| dir("CLAUDE_CONFIG_DIR"))
             .or_else(claude_dir::config_dir)?
             .join("projects"),
         Agent::Codex => dir("CODEX_HOME").or_else(found::codex::configured)?,

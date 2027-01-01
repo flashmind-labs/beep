@@ -37,6 +37,17 @@ pub(crate) fn account_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// The transcripts folder that keeps `session`, run in `cwd`: Claude Code's own, else the extra
+/// account's that has it. Its own when none has.
+pub(crate) fn projects_keeping(cwd: &Path, session: &str) -> Option<PathBuf> {
+    let own = config_dir()?.join("projects");
+    let kept = Path::new(&slug(cwd)).join(format!("{session}.jsonl"));
+    std::iter::once(own.clone())
+        .chain(account_dirs().into_iter().map(|dir| dir.join("projects")))
+        .find(|projects| projects.join(&kept).is_file())
+        .or(Some(own))
+}
+
 /// Claude Code's own folder: `~/.claude`, unless `CLAUDE_CONFIG_DIR` says
 /// otherwise. `None` without a home folder.
 pub(crate) fn config_dir() -> Option<PathBuf> {

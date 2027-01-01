@@ -109,4 +109,13 @@ fn an_extra_accounts_chats_are_read_in_place() {
             .find(&OTHER.into())
             .is_some_and(|path| path.starts_with(&account))
     );
+
+    // Opened alone, without a pid file, the account's older chat leaves the folder's `claude`
+    // to the newer one: deleting it must not end that process.
+    let unclaimed = Snapshot {
+        processes: vec![process(8, "/srv/project")],
+        ..Snapshot::default()
+    };
+    let alone = list(&store, &unclaimed, 1, Some(&OTHER.into())).expect("listed");
+    assert_eq!(alone[0].pid, None);
 }

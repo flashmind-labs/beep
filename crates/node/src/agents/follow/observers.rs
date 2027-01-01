@@ -81,7 +81,13 @@ fn relevant_path(agent: Agent, root: &Path, path: &Path) -> bool {
     }
 
     match agent {
-        Agent::Claude => name.ends_with(".jsonl") || name.ends_with(".json"),
+        // An extra account's whole folder is watched, whose settings change often.
+        Agent::Claude => {
+            (name.ends_with(".jsonl") || name.ends_with(".json"))
+                && path
+                    .components()
+                    .any(|part| matches!(part.as_os_str().to_str(), Some("projects" | "sessions")))
+        }
         Agent::Codex | Agent::Pi | Agent::Omp => name.ends_with(".jsonl"),
         Agent::Grok => matches!(name, "updates.jsonl" | "summary.json" | "usage.json"),
         Agent::Flsh => {

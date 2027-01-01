@@ -300,17 +300,26 @@ pub(crate) fn describe_file(
     let Some(transcript) = transcript_at(path) else {
         return Ok(None);
     };
+    // Newest of its folder across the accounts, as a listing takes it: else an account's old chat,
+    // opened alone, would claim the `claude` of another's.
     let newest = path
         .parent()
-        .and_then(|folder| {
+        .and_then(Path::file_name)
+        .is_none_or(|folder| {
             store
-                .memos
-                .newest
-                .read(folder, || newest_in(folder))
-                .ok()
-                .flatten()
-        })
-        .is_none_or(|(id, modified)| id == transcript.id || modified <= transcript.modified);
+                .project_dirs()
+                .into_iter()
+                .map(|projects| projects.join(folder))
+                .filter_map(|folder| {
+                    store
+                        .memos
+                        .newest
+                        .read(&folder, || newest_in(&folder))
+                        .ok()
+                        .flatten()
+                })
+                .all(|(id, modified)| id == transcript.id || modified <= transcript.modified)
+        });
     describe(store, &transcript, newest, snapshot).map(Some)
 }
 

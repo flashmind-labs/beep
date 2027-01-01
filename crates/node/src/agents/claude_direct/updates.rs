@@ -105,22 +105,14 @@ pub(super) fn replay(path: &Path, in_wsl: bool) -> std::io::Result<Vec<SessionUp
         .collect())
 }
 
-/// Where Claude Code keeps the transcript of `session`, run in `cwd`: in the extra account's
-/// folder that has it, else in its own.
+/// Where Claude Code keeps the transcript of `session`, run in `cwd`.
 pub(super) fn transcript(cwd: &Path, session: &str) -> Option<PathBuf> {
     let folder = crate::logs::claude_dir::slug(cwd);
-    let file = format!("{session}.jsonl");
-    crate::logs::claude_dir::account_dirs()
-        .into_iter()
-        .map(|dir| dir.join("projects").join(&folder).join(&file))
-        .find(|path| path.is_file())
-        .or_else(|| {
-            Some(
-                crate::logs::claude_dir::projects_dir()?
-                    .join(&folder)
-                    .join(&file),
-            )
-        })
+    Some(
+        crate::logs::claude_dir::projects_keeping(cwd, session)?
+            .join(folder)
+            .join(format!("{session}.jsonl")),
+    )
 }
 
 /// The tool call `id` to the tool `name` with `input`, run inside the

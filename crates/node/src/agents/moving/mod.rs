@@ -61,9 +61,8 @@ struct Env {
 /// rewritten: Claude Code finds a session by the folder it runs in. Nothing
 /// when there is none, or one is there already. Blocks on the file system.
 pub(crate) fn rehome_claude(id: &SessionId, old: &Path, new: &Path) -> Result<()> {
-    let projects = crate::logs::claude_dir::config_dir()
-        .context("this machine has no home folder")?
-        .join("projects");
+    let projects = crate::logs::claude_dir::projects_keeping(old, id.as_ref())
+        .context("this machine has no home folder")?;
     let kept_for = |folder: &Path| {
         projects
             .join(crate::logs::claude_dir::slug(folder))
