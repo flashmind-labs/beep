@@ -2,6 +2,7 @@
 // knows beside the live rows, and what their turns draw. No DOM here.
 import type { TimelineTurn } from "../timeline/timeline-state.ts";
 import type { AgentSession } from "./agents-state.ts";
+import { isNativeSession } from "./native-session-state.ts";
 
 /// A member as `agent_family` returns it: its row, and what it used.
 export type FamilyMember = AgentSession & { tokens: number; turns: number };
@@ -39,8 +40,6 @@ export interface FamilyAnswer {
   turns: TimelineTurn[];
   /// The node cut members or turns.
   more: boolean;
-  /// The machines whose node is too old to give a family.
-  outdated: string[];
 }
 
 /// An `agent_family` answer; null when it is none.
@@ -48,10 +47,7 @@ export function familyAnswer(value: unknown): FamilyAnswer | null {
   if (typeof value !== "object" || value === null || !("agents" in value) || !Array.isArray(value.agents)) return null;
   const turns = "turns" in value && Array.isArray(value.turns) ? value.turns.filter(isTurn) : [];
 
-  const behind = "needs_update" in value && Array.isArray(value.needs_update) ? value.needs_update : [];
-  const outdated = behind.flatMap(node => typeof node === "object" && node !== null && "machine_id" in node && typeof node.machine_id === "string" ? [node.machine_id] : []);
-
-  return { agents: value.agents.filter(isMember), turns, more: "more" in value && value.more === true, outdated };
+  return { agents: value.agents.filter(isMember), turns, more: "more" in value && value.more === true };
 }
 
 /// The top of a session's chain, as the link on it or on its row names it;
@@ -67,10 +63,12 @@ export function mergeFamily(live: readonly AgentSession[], kept: readonly Family
   return [...live, ...kept.filter(row => !known.has(rowKey(row)))];
 }
 
-const isChildOf = (row: Member, root: FamilyRoot) =>
-  !!row.parent && row.parent.root === root.id && row.parent.root_machine_id === root.machine_id;
+/// A session Beep runs under `root`: a harness's own subagent and a reviewer
+/// are not members.
+const isChildOf = (row: Member & Pick<AgentSession, "reviewer">, root: FamilyRoot) =>
+  !row.reviewer && !isNativeSession(row.id) && !!row.parent && row.parent.root === root.id && row.parent.root_machine_id === root.machine_id;
 
-const isRoot = (row: Member, root: FamilyRoot) => row.machine_id === root.machine_id && row.id === root.id;
+export const isRoot = (row: Member, root: FamilyRoot) => row.machine_id === root.machine_id && row.id === root.id;
 
 /// The rows of `rows` that are `root` or under it.
 export const familyOf = (rows: readonly AgentSession[], root: FamilyRoot) =>

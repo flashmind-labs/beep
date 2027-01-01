@@ -134,6 +134,10 @@ pub async fn agent_family(
                 fleet_ref.status().version(machine).as_deref(),
                 &BEFORE_FAMILY,
             );
+        // One that has not said its version may only be away.
+        if !supported && fleet_ref.status().version(machine).is_none() {
+            return (Vec::new(), Vec::new(), false, None);
+        }
         if !supported {
             return (Vec::new(), Vec::new(), false, Some(outdated));
         }
@@ -142,7 +146,7 @@ pub async fn agent_family(
             return (Vec::new(), Vec::new(), false, None);
         };
         match timeout(MACHINE_LIMIT, sessions::family(&client, session.clone())).await {
-            Ok(Ok(Some((members, more, turns)))) => {
+            Ok(Ok((members, more, turns))) => {
                 let rows = members
                     .into_iter()
                     .filter_map(|info| family_agent(fleet_ref, machine, info))
@@ -153,7 +157,6 @@ pub async fn agent_family(
                     .collect();
                 (rows, turns, more, None)
             }
-            Ok(Ok(None)) => (Vec::new(), Vec::new(), false, Some(outdated)),
             Ok(Err(_)) | Err(_) => (Vec::new(), Vec::new(), false, None),
         }
     });

@@ -20,7 +20,7 @@ use beep_proto::watched;
 use beep_proto::{ModelId, SessionId};
 use chrono::{DateTime, Local};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -196,6 +196,60 @@ impl Reopen {
             .collect();
 
         Some((members, more))
+    }
+
+    /// Leaves the independent children of the deleted session `id` on their
+    /// own: each becomes the root of what it started. Returns the sessions
+    /// that moved, each with its new link.
+    pub(super) fn orphan(&self, id: &SessionId) -> Vec<(SessionId, Option<ParentLink>)> {
+        let saved = self.saved_sessions();
+        let by_id: HashMap<&SessionId, &SessionInfo> = saved
+            .iter()
+            .map(|kept| (&kept.info.id, &kept.info))
+            .collect();
+        let me = self.links.me();
+        let moved: Vec<_> = saved
+            .iter()
+            .filter_map(|kept| {
+                let link = kept.info.parent.as_ref()?;
+
+                if link.root != *id || link.root_machine != me {
+                    return None;
+                }
+
+                // The topmost independent session on the way up to the root.
+                let (mut at, mut top) = (&kept.info, None);
+                for _ in 0..link.depth {
+                    let Some(above) = at.parent.as_ref() else {
+                        break;
+                    };
+                    if above.independent {
+                        top = Some((&at.id, above.depth));
+                    }
+                    let Some(parent) = by_id.get(&above.session) else {
+                        break;
+                    };
+                    at = parent;
+                }
+
+                let (top, depth) = top?;
+                let link = (*top != kept.info.id).then(|| ParentLink {
+                    root: top.clone(),
+                    depth: link.depth.saturating_sub(depth),
+                    ..link.clone()
+                });
+
+                Some((kept.info.id.clone(), link))
+            })
+            .collect();
+
+        for kept in crate::lock(&self.saved).iter_mut() {
+            if let Some((_, link)) = moved.iter().find(|(id, _)| *id == kept.info.id) {
+                kept.info.parent.clone_from(link);
+            }
+        }
+
+        moved
     }
 
     /// Takes the sessions kept in the note from before the node started.

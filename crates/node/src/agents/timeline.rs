@@ -10,8 +10,8 @@ use crate::logs::unix_now;
 use crate::tags::{self, Part};
 use beep_proto::SessionId;
 use beep_proto::node::agent::{
-    Entry, EntryKind, SessionInfo, StopReason, TimelineTurn, ToolWork, TurnFrom, TurnMessage,
-    TurnQuestion, TurnSteer,
+    Entry, EntryKind, ParentLink, SessionInfo, StopReason, TimelineTurn, ToolWork, TurnFrom,
+    TurnMessage, TurnQuestion, TurnSteer,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -309,22 +309,21 @@ impl TimelineLog {
     }
 
     /// Forgets a deleted session: its turns and those of its family, prompt
-    /// text included. An `independent` session outlives its root, so its
-    /// turns stay as top-level ones. A deleted member keeps its turns' times
-    /// for the root's Team view, without any text.
-    pub(crate) fn delete_session(&self, id: &SessionId, independent: &[SessionId]) {
+    /// text included. A session in `moved` outlives its root, so its turns
+    /// stay, under its new root if it has one. A deleted member keeps its
+    /// turns' times for the root's Team view, without any text.
+    pub(crate) fn delete_session(&self, id: &SessionId, moved: &[(SessionId, Option<ParentLink>)]) {
         let mut guard = crate::lock(&self.inner);
         let mut changed = false;
 
         guard.turns.retain_mut(|turn| {
-            if turn.root.as_ref() == Some(id) && independent.contains(&turn.session) {
-                turn.root = None;
-                changed = true;
-                return true;
-            }
             if turn.root.as_ref() == Some(id) {
                 changed = true;
-                return false;
+                let Some((_, link)) = moved.iter().find(|(child, _)| *child == turn.session) else {
+                    return false;
+                };
+                turn.root = link.as_ref().map(|link| link.root.clone());
+                return true;
             }
             if turn.session != *id {
                 return true;

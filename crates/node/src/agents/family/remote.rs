@@ -38,8 +38,14 @@ impl Links {
         self.watch_kids(parent, kid.parent);
     }
 
-    /// The child `kid` was told to start has started as `id`.
-    pub(crate) fn settle_remote(&self, parent: &SessionId, machine: EndpointId, id: &SessionId) {
+    /// The child of the start `start` has started as `id`.
+    pub(crate) fn settle_remote(
+        &self,
+        parent: &SessionId,
+        machine: EndpointId,
+        start: u64,
+        id: &SessionId,
+    ) {
         {
             let mut remote = crate::lock(&self.remote);
             let known = remote
@@ -47,8 +53,8 @@ impl Links {
                 .any(|kid| kid.parent == *parent && kid.machine == machine && kid.id == *id);
             let waiting = remote
                 .iter()
-                .position(|kid| kid.parent == *parent && kid.machine == machine && kid.pending());
-            // An id already kept is no news; another start's place is not its.
+                .position(|kid| kid.parent == *parent && kid.start == start && kid.pending());
+            // An id already kept is no news.
             if let Some(at) = waiting.filter(|_| !known) {
                 remote[at].id = id.to_owned();
             }
@@ -81,13 +87,13 @@ impl Links {
     }
 
     /// The machine turned a start down: nothing runs there for it.
-    pub(crate) fn forget_expected(&self, parent: &SessionId, machine: EndpointId) {
+    pub(crate) fn forget_expected(&self, parent: &SessionId, start: u64) {
         {
             let mut remote = crate::lock(&self.remote);
 
             if let Some(at) = remote
                 .iter()
-                .position(|kid| kid.parent == *parent && kid.machine == machine && kid.pending())
+                .position(|kid| kid.parent == *parent && kid.start == start && kid.pending())
             {
                 remote.remove(at);
             }

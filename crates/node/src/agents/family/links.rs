@@ -11,7 +11,10 @@ use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::{sync::Notify, time::Instant};
@@ -91,6 +94,9 @@ impl Links {
     }
 }
 
+/// Numbers the starts on other machines.
+static STARTS: AtomicU64 = AtomicU64::new(1);
+
 /// Who calls a family tool: a session of some machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Who {
@@ -164,6 +170,10 @@ pub(crate) struct RemoteKid {
     /// In the reopen note; one without it reads as false.
     #[serde(default)]
     pub(crate) independent: bool,
+    /// Which start it is, so the answer to one of several at once settles
+    /// its own place. 0 for one from the reopen note.
+    #[serde(skip)]
+    pub(crate) start: u64,
 }
 
 impl RemoteKid {
@@ -178,6 +188,7 @@ impl RemoteKid {
             since: unix_now(),
             adopting: false,
             independent: false,
+            start: STARTS.fetch_add(1, Ordering::Relaxed),
         }
     }
 

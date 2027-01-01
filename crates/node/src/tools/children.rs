@@ -373,6 +373,7 @@ impl Calls<'_> {
             independent: order.parent.independent,
             ..RemoteKid::expected(me, machine.id, &machine.name)
         };
+        let started = kid.start;
         self.agents.links.adopt_remote(parent, kid);
 
         let text = match Call::to_machine(mesh, me, machine)
@@ -381,7 +382,7 @@ impl Calls<'_> {
         {
             Answer::Text(text) => text,
             Answer::Refused(why) => {
-                self.agents.links.forget_expected(me, machine.id);
+                self.agents.links.forget_expected(me, started);
 
                 // A node from before worktrees reads the new tool as unknown
                 // and refuses it before it starts anything.
@@ -405,9 +406,12 @@ impl Calls<'_> {
             }
         };
         let view = parse_view(&machine.name, &text)?.named(&machine.name);
-        self.agents
-            .links
-            .settle_remote(me, machine.id, &ChildId::from(view.id.as_str()).session);
+        self.agents.links.settle_remote(
+            me,
+            machine.id,
+            started,
+            &ChildId::from(view.id.as_str()).session,
+        );
 
         Ok(view)
     }

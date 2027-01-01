@@ -311,6 +311,24 @@ async fn a_finished_child_stays_in_its_family_and_out_of_history() {
     restarted.agents.listings.drop_subagents(&mut history);
     assert_eq!(history, [seen(&kid)]);
 
+    // Deleting the root leaves an independent child on its own, its turns too.
+    let mut alone = away.clone();
+    for link in alone
+        .iter_mut()
+        .filter_map(|kept| kept.info.parent.as_mut())
+    {
+        link.machine = None;
+    }
+    restarted.agents.reopen.keep_saved(alone);
+    let moved = restarted.agents.reopen.orphan(&top);
+    assert_eq!(moved, [(kid.clone(), None)]);
+    rig.agents.timeline.delete_session(&top, &moved);
+    let (listed, _) = rig.agents.timeline.query(None, None, 0);
+    assert_eq!(
+        listed.iter().map(|turn| &turn.session).collect::<Vec<_>>(),
+        [&kid]
+    );
+
     // An independent one of a parent on another machine is listed too.
     restarted.agents.reopen.keep_saved(away);
     let mut history = vec![seen(&kid)];

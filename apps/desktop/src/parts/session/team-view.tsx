@@ -8,7 +8,6 @@ import { teamLayout, type TeamLane, type TeamLayout, type TeamMessage } from "..
 import { Segmented } from "../../ui/aria-kit.tsx";
 import { tokenCount } from "../../ui/format.ts";
 import { Button, EmptyPanel, NO_AUTO, Picker } from "../../ui/kit.tsx";
-import { conflicted } from "../../ui/tauri.ts";
 import { sessionProject } from "../project/sessionproject.ts";
 import { openSession, resumeFor } from "./open-state.ts";
 
@@ -80,7 +79,7 @@ function TeamView({ family }: { family: Family }) {
         </div>
       </div>
     </>}
-    <SendBox lanes={team.lanes} to={to} setTo={setTo} />
+    <SendBox lanes={team.lanes} messages={team.messages} to={to} setTo={setTo} />
   </div>;
 }
 
@@ -145,29 +144,47 @@ function Graph({ team, picked, pickMessage, pickLane }: { team: TeamLayout; pick
   </svg>;
 }
 
+/// A message sent from the box that the turn log does not show yet.
+interface Pending {
+  to: string;
+  name: string;
+  /// As the log will hold it: one line, cut to 200 characters.
+  logged: string;
+  /// How often the log showed it when it was sent.
+  before: number;
+}
+
+const timesShown = (lanes: readonly TeamLane[], messages: readonly TeamMessage[], to: string, logged: string) =>
+  messages.filter(message => message.user && lanes[message.to].id === to && message.text === logged).length;
+
 /// A message to one agent: it joins a running turn, starts one when idle and
-/// resumes an ended session.
-function SendBox({ lanes, to, setTo }: { lanes: TeamLane[]; to: string; setTo(id: string): void }) {
+/// resumes an ended session. It is listed as waiting until the agent takes it.
+function SendBox({ lanes, messages, to, setTo }: { lanes: TeamLane[]; messages: TeamMessage[]; to: string; setTo(id: string): void }) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const [sent, setSent] = useState<Pending[]>([]);
   const targets = lanes.filter(lane => lane.row !== null);
   const target = targets.find(lane => lane.id === to) ?? targets[0];
+  const waiting = sent.filter(one => timesShown(lanes, messages, one.to, one.logged) <= one.before);
 
   const send = async (event: FormEvent) => {
     event.preventDefault();
     const row = target?.row, words = text.trim();
-    if (!row || !words || sending) return;
+    if (!target || !row || !words || sending) return;
     setSending(true);
     setError("");
 
+    const logged = [...words.split(/\s+/).join(" ")].slice(0, 200).join("").trimEnd();
+    const pending = { to: target.id, name: target.name, logged, before: timesShown(lanes, messages, target.id, logged) };
     const open = openOf(row);
     const failed = await sendOnce(open, AGENT_ACTIVE.has(row.status) ? { steer: { text: words } } : { prompt: { text: words } }, null,
       row.status === "ended" ? { resume: resumeFor(open) } : {});
 
-    // A conflict means the session moved on; waiting or timeout means the outbox owns delivery.
-    if (!failed || failed.kind === "waiting" || failed.kind === "timeout" || conflicted(failed.message)) {
+    // Waiting and timeout mean the app still delivers it.
+    if (!failed || failed.kind === "waiting" || failed.kind === "timeout") {
       setText("");
+      setSent([...waiting, pending]);
       refreshFamily(row.machine_id);
     } else {
       setError(failed.message);
@@ -180,6 +197,7 @@ function SendBox({ lanes, to, setTo }: { lanes: TeamLane[]; to: string; setTo(id
     <Picker field label="Recipient" value={target?.id ?? null} options={targets.map(lane => ({ id: lane.id, label: `to ${lane.name}` }))} onChange={setTo} />
     <input aria-label="Message" placeholder="Tell an agent something while it works" value={text} onChange={event => setText(event.currentTarget.value)} {...NO_AUTO} />
     <Button look="primary" type="submit" disabled={!target || !text.trim() || sending}>Send</Button>
+    {waiting.map((one, i) => <span key={i} className="agteam-pending" role="status">Waiting for {one.name}: {one.logged}</span>)}
     {error && <span className="derr" role="alert">{error}</span>}
   </form>;
 }

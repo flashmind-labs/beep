@@ -4,7 +4,7 @@ import { createStore } from "zustand";
 import { invoke } from "../../ui/tauri.ts";
 import type { TimelineTurn } from "../timeline/timeline-state.ts";
 import { AG, type AgentPage, type AgentSession, type OpenAgent } from "./agents-state.ts";
-import { familyAnswer, familyOf, familyRoot, hasTeam, memberChanged, mergeFamily, type FamilyMember, type FamilyRoot } from "./family-state.ts";
+import { familyAnswer, familyOf, familyRoot, hasTeam, isRoot, memberChanged, mergeFamily, type FamilyMember, type FamilyRoot } from "./family-state.ts";
 import { isNativeSession } from "./native-session-state.ts";
 import { sessions, sessionsRead } from "./sessions.ts";
 
@@ -14,7 +14,6 @@ export interface Family {
   agents: FamilyMember[];
   turns: TimelineTurn[];
   more: boolean;
-  outdated: string[];
   /// Unix seconds of the last answer: where a running turn's span ends.
   answeredAt: number;
   /// The live rows and kept members of this family.
@@ -31,10 +30,15 @@ let seen: AgentSession[] = [];
 /// Called when an answer changed the kept members.
 export const familyRead = new Set<() => void>();
 
-/// Whether the page offers its Team view: it has a member, it is not the
-/// assistant's, and the lead's node records turns.
+/// Whether the page offers its Team view: it has a member, and the lead's node
+/// answered with the lead. A node too old to record turns does not, nor does
+/// any node for the assistant and its threads.
 export const showsTeam = (family: Family) => hasTeam(family.members, family.turns, family.root)
-  && !AG.page?.session.assistant && !family.outdated.includes(family.root.machine_id);
+  && family.agents.some(row => isRoot(row, family.root));
+
+/// Numbers the asks, and the newest one each machine's answer was taken from.
+let asks = 0;
+const taken = new Map<string, number>();
 
 /// The live rows and the kept members of the open page's family.
 export const familyRows = () => mergeFamily(sessions, familyStore.getState()?.agents ?? []);
@@ -49,7 +53,7 @@ export function familyMembers(page: AgentPage): readonly FamilyMember[] {
 
   const root = familyRoot(familyRows(), page.session);
   seen = sessions;
-  familyStore.setState({ open, root, agents: [], turns: [], more: false, outdated: [], answeredAt: 0, members: familyOf(sessions, root), view: "chat" }, true);
+  familyStore.setState({ open, root, agents: [], turns: [], more: false, answeredAt: 0, members: familyOf(sessions, root), view: "chat" }, true);
   void ask(open, null);
 
   return [];
@@ -65,6 +69,7 @@ export function refreshFamily(machine: string) {
 async function ask(open: OpenAgent, machine: string | null) {
   const root = familyStore.getState()?.root;
   if (!root) return;
+  const order = ++asks;
   let value: unknown;
 
   try { value = await invoke("agent_family", { machineId: machine, session: root.id }); }
@@ -74,13 +79,17 @@ async function ask(open: OpenAgent, machine: string | null) {
   if (!answer || family?.open !== open) return;
 
   // A machine that answers with nothing may just be away: what it said stays.
+  // An answer overtaken by a newer ask of its machine is dropped.
   const answered = new Set([...answer.agents, ...answer.turns].map(row => row.machine_id));
-  const agents = [...family.agents.filter(row => !answered.has(row.machine_id)), ...answer.agents];
+  for (const id of answered) if ((taken.get(id) ?? 0) > order) answered.delete(id);
+  if (machine !== null && (taken.get(machine) ?? 0) > order) return;
+  for (const id of machine === null ? answered : [...answered, machine]) taken.set(id, order);
+
+  const agents = [...family.agents.filter(row => !answered.has(row.machine_id)), ...answer.agents.filter(row => answered.has(row.machine_id))];
   familyStore.setState({
     agents,
-    turns: [...family.turns.filter(turn => !answered.has(turn.machine_id)), ...answer.turns],
+    turns: [...family.turns.filter(turn => !answered.has(turn.machine_id)), ...answer.turns.filter(turn => answered.has(turn.machine_id))],
     more: machine === null ? answer.more : family.more || answer.more,
-    outdated: machine === null ? answer.outdated : [...new Set([...family.outdated, ...answer.outdated])],
     answeredAt: Math.floor(Date.now() / 1000),
     members: familyOf(mergeFamily(sessions, agents), root),
   });

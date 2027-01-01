@@ -1046,5 +1046,6 @@ body:not(.mobile) .agteam-send { display: flex; flex-wrap: wrap; align-items: ce
 body:not(.mobile) .agteam-send .dropdown-trigger { flex: none; width: 200px }
 body:not(.mobile) .agteam-send input { flex: 1; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--ctl-line); border-radius: var(--radius-sm); background: var(--ink); color: var(--fg); font: inherit }
 body:not(.mobile) .agteam-send input:focus { border-color: var(--accent); outline: 0 }
-body:not(.mobile) .agteam-send .derr { flex-basis: 100% }
+body:not(.mobile) .agteam-send :is(.derr, .agteam-pending) { flex-basis: 100% }
+body:not(.mobile) .agteam-pending { overflow: hidden; color: var(--muted); font-size: 12px; white-space: nowrap; text-overflow: ellipsis }
 body:not(.mobile) .agteam-open { margin: 4px 0 }
