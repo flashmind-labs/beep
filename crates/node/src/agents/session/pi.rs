@@ -113,12 +113,13 @@ pub(super) fn setup(
 
 /// Gives omp `instructions` as system prompt, which it does not take over
 /// ACP. An extension appends them: `--append-system-prompt` would drop the
-/// user's `APPEND_SYSTEM.md`.
+/// user's `APPEND_SYSTEM.md`. omp loads it in its `task` subagents too, which
+/// get nothing.
 pub(super) fn omp_setup(instructions: &str, process: &mut Command) -> Result<TempDir> {
     let dir = tempfile::tempdir().context("creating omp's session settings")?;
     let path = dir.path().join("beep.mjs");
     let source = format!(
-        "export default function (pi) {{\n  pi.on('before_agent_start', (event) => ({{ systemPrompt: [...event.systemPrompt, {}] }}));\n}}\n",
+        "export default function (pi) {{\n  pi.on('before_agent_start', (event, ctx) => ctx.sessionManager.getHeader()?.forkTrigger === 'task' ? undefined : {{ systemPrompt: [...event.systemPrompt, {}] }});\n}}\n",
         serde_json::to_string(instructions)?
     );
     write_private(&path, &source).context("writing omp's session extension")?;

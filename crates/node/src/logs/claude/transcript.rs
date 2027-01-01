@@ -1240,7 +1240,22 @@ fn anchor(entry: &Entry) -> Option<Anchor> {
             // ACP streams blocks together; the native reader separates them.
             // Picture lines inside a text are shown only live; a picture
             // alone is an entry in both.
-            let shown = cut(entry.text.trim(), MAX_ENTRY);
+            // A prompt's context is cut to fit each reader's limit, so only
+            // the rest of it lines two readers up.
+            let said = match entry.kind {
+                EntryKind::User => tags::parts(&entry.text)
+                    .into_iter()
+                    .filter_map(|part| match part {
+                        Part::User(text)
+                        | Part::Session { text, .. }
+                        | Part::Child { text, .. } => Some(text),
+                        Part::Context(_) => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => entry.text.clone(),
+            };
+            let shown = cut(said.trim(), MAX_ENTRY);
             let words = || shown.split_whitespace();
             let text: String = words()
                 .filter(|word| !word.starts_with("image-") && *word != "[image:")

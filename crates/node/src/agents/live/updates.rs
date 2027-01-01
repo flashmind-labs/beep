@@ -296,7 +296,8 @@ impl Live {
             {
                 push_cut(&mut last.text, text, MAX_SUMMARY);
             } else {
-                push_cut(&mut last.text, text, MAX_ENTRY);
+                let joined = format!("{}{text}", last.text);
+                last.text = crate::tags::cut_prompt(&joined, MAX_ENTRY);
             }
         } else {
             let shown = if self.info.agent == "claude" && text.contains(CLAUDE_CONTINUATION) {
