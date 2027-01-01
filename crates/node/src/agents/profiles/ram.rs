@@ -28,7 +28,11 @@ pub(super) fn init(service: String) -> Result<()> {
     SERVICE
         .set(service)
         .map_err(|_| anyhow::anyhow!("Desktop profiles already configured"))?;
-    sweep()
+    // A leftover volume must not keep the app from starting.
+    if let Err(e) = sweep() {
+        log::warn!("Could not look for leftover account volumes: {e:#}");
+    }
+    Ok(())
 }
 
 fn service() -> Result<&'static str> {
