@@ -1334,20 +1334,6 @@ html[data-phone] .side-collapsed .cc-side { padding-inline: 0 }
   .bd-lanes > .bd-lane { flex-basis: calc(50% - 6px); max-width: none }
 }
 
-/* Moves: one short transition per navigation, never ambient. A board card grows into the
-   session's head and back, over a page that fades in by itself. Only the card and the head
-   are captured: a captured page is painted again before the first frame, and a heavy
-   session stalls there. The next conversation still slides in as a captured page. */
-:root { view-transition-name: none }
-html[data-move=next] .cc-main { view-transition-name: page }
-html[data-move] .ag-head { view-transition-name: board-hero }
-::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: var(--dur-move); animation-timing-function: var(--ease-out) }
-::view-transition-old(board-hero), ::view-transition-new(board-hero) { height: 100%; object-fit: cover; object-position: left top }
-html[data-move=next]::view-transition-old(page) { animation: var(--dur-move) var(--ease-out) both move-out-up }
-html[data-move=next]::view-transition-new(page) { animation: var(--dur-move) var(--ease-out) both move-in-up }
-@keyframes move-in-up { from { transform: translateY(40px); opacity: 0 } }
-@keyframes move-out-up { to { transform: translateY(-40px); opacity: 0 } }
-
 /* Home's tabs and the open tab's switch: one row on the desktop, the switch under the tabs on a phone. */
 .cc-tabbar { display: contents }
 /* Home's boxes, a project's sessions, packed into two columns where they fit. */

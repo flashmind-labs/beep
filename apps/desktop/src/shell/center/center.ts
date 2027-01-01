@@ -48,8 +48,7 @@ import { sortedPrs } from "../../parts/project/threads.ts";
 import { teamNote } from "../../parts/project/team.ts";
 import { openProjectHarnesses } from "../../parts/project/project-harnesses.tsx";
 import { escUp } from "../../stores/center/escup-state.ts";
-import { runningKey } from "../../stores/agents/running-state.ts";
-import { itemScroll, setHeroCard, trackpadSwipe, withMove } from "../../ui/motion.ts";
+import { itemScroll, trackpadSwipe } from "../../ui/motion.ts";
 import { pa, projectChanged } from "../../stores/project/barstate.ts";
 import { AG, type AgentRow } from "../../stores/agents/agents-state.ts";
 import { debugWithAgent, markCenterReady, readPending, showPending } from "./pane.tsx";
@@ -87,8 +86,7 @@ followToolUpdates();
 initConversationSwitcher({
   current: () => currentLocation()?.view === "pane" && paneOn().view === "agent" && !AG.draft ? AG.page?.session ?? null : null,
   rows: () => (state.home?.running ?? []).filter(row => row.kind === "agent"),
-  // The next conversation slides in, and Back from it returns to that session's card.
-  open: agent => { setHeroCard(runningKey(agent)); withMove("next", () => { go("pane", { agent }); }); },
+  open: agent => { go("pane", { agent }); },
 });
 
 // ---------- Keys ----------

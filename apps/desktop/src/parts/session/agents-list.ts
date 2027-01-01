@@ -159,7 +159,7 @@ export function agentBack(closed = false) {
   if (S.view === "agent" && AG.draft) {
     if (leavePane()) return;
     const typed = draftMessage.current?.value ?? "";
-    if (draftEsc(typed) === "project" && PANE) goBack({ view: "projects", arg: { project: AG.draft } }, true);
+    if (draftEsc(typed) === "project" && PANE) goBack({ view: "projects", arg: { project: AG.draft } });
     return;
   }
 
@@ -181,12 +181,12 @@ export function agentBack(closed = false) {
   // of every session.
   const alone = PANE ? aloneProject() : null;
   const back = typeof AG.back === "object" && AG.back.view === "projects" && AG.back.arg?.project === alone ? AG.back : null;
-  if (alone) return goBack(back ?? { view: "projects", arg: { project: alone } }, !closed);
-  if (typeof AG.back === "object" && AG.back.view && PANE) return goBack(AG.back, !closed);
+  if (alone) return goBack(back ?? { view: "projects", arg: { project: alone } });
+  if (typeof AG.back === "object" && AG.back.view && PANE) return goBack(AG.back);
   if ((S.view === "agent" || S.view === "agentnew") && AG.back === "agents") return renderAgents();
   if ((S.view === "agent" || S.view === "agentnew") && AG.back === "waiting") return renderWaiting();
   if (project) return project.open();
 
-  if (PANE) return goBack({ view: "home", arg: null }, !closed);
+  if (PANE) return goBack({ view: "home", arg: null });
   void invoke("hide_bar");
 }

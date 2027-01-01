@@ -35,7 +35,6 @@ import { Button, ChipToggle, EmptyPanel, IconButton, LineCounts, LineRow, NO_AUT
 import { useRichHtml } from "../../ui/openui.tsx";
 import { Segmented } from "../../ui/aria-kit.tsx";
 import { Dropdown } from "../../ui/dropdown.tsx";
-import { setHeroCard, withMove } from "../../ui/motion.ts";
 import { dialogOpen } from "../../ui/parts.tsx";
 import { PaintedEmpty } from "../../ui/painted-art.tsx";
 import { runningDoing, RunningStatus } from "../project/split-view.tsx";
@@ -249,13 +248,12 @@ function Review({ cards, rows }: { cards: readonly BoardCard[]; rows: ReadonlyMa
     if (next) setFold(stretchOfCard(next), true);
     setPicked(next?.key ?? null);
   };
-  const open = (card: BoardCard) => { setHeroCard(null); withMove("open", card.open); };
   const toggleExpand = () => setExpanded(on => !on);
   const collapse = () => setExpanded(false);
   useReviewKeys(step, expanded, toggleExpand, collapse);
   const mobile = useMobileLayout();
 
-  const running = !!lanes.working.length && <div><SectionHead title="Running" count={lanes.working.length}/><div className="bd-runs">{lanes.working.map(card => <Card key={card.key} card={card} mobile={mobile} open={() => open(card)}/>)}</div></div>;
+  const running = !!lanes.working.length && <div><SectionHead title="Running" count={lanes.working.length}/><div className="bd-runs">{lanes.working.map(card => <Card key={card.key} card={card} mobile={mobile}/>)}</div></div>;
   if (!inHand) return running;
   const stretches = order === "oldest" ? [...STRETCHES].reverse() : STRETCHES;
   // The stretch of the session in hand stays open until the user folds it.
@@ -263,7 +261,7 @@ function Review({ cards, rows }: { cards: readonly BoardCard[]; rows: ReadonlyMa
 
   return <div className={`bd-review${expanded ? " expanded" : ""}`}>
     <div className="bd-side">
-      <div><SectionHead title={`${at + 1} of ${idle.length}`}/><Deck key={inHand.key} card={inHand} row={rows.get(inHand.key) ?? null} done={(at + 1) / idle.length} expanded={expanded} toggleExpand={toggleExpand} open={() => open(inHand)} step={step}/></div>
+      <div><SectionHead title={`${at + 1} of ${idle.length}`}/><Deck key={inHand.key} card={inHand} row={rows.get(inHand.key) ?? null} done={(at + 1) / idle.length} expanded={expanded} toggleExpand={toggleExpand} open={inHand.open} step={step}/></div>
       {running}
     </div>
     <div>
@@ -275,7 +273,7 @@ function Review({ cards, rows }: { cards: readonly BoardCard[]; rows: ReadonlyMa
 
         return <Fragment key={stretch}><h5><button type="button" className="bd-fold" aria-expanded={shown} onClick={() => setFold(stretch, !shown)}><Icon name="chev"/>{title}<span className="n">{part.length}</span></button></h5>{shown && part.map(card =>
           <LineRow key={card.key} lead={card.lead} title={card.title} mark={card.mark} sub="" dim={card.dim} otherWindow={card.otherWindow} current={card.key === inHand.key} rowTitle={card.hint ?? undefined} onContext={card.menu ?? undefined}
-            onOpen={() => card.key === inHand.key ? open(card) : setPicked(card.key)} right={<><ProjectTag card={card}/>{card.foot}</>}/>)}</Fragment>;
+            onOpen={() => card.key === inHand.key ? card.open() : setPicked(card.key)} right={<><ProjectTag card={card}/>{card.foot}</>}/>)}</Fragment>;
       })}</div></div>
     </div>
   </div>;

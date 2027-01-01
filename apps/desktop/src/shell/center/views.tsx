@@ -31,7 +31,7 @@ import { canGoBack, syncMobile } from "./mobile.tsx";
 import { placeWindowParts } from "../../parts/center/window-root.tsx";
 import "./screens.ts";
 import { shell } from "../../parts/center/window-shell.tsx";
-import { EASE_OUT, movePlaying, swipePlaying, type Swipe } from "../../ui/motion.ts";
+import { EASE_OUT, swipePlaying, type Swipe } from "../../ui/motion.ts";
 
 let loadedProjects: typeof import("../../screens/project/page.tsx") | null = null;
 const projectsView: CenterView<"projects"> = {
@@ -97,8 +97,7 @@ wanted.follow(target => { nav.opened = openPage(target); });
 headWanted.follow(drawHead);
 
 function show(name: ViewName) {
-  if (shell.getState().view === name) return;
-  flushSync(() => shell.setState({ view: name }));
+  if (shell.getState().view !== name) shell.setState({ view: name });
 }
 
 /// A pane target that opens an agent view, which can go back.
@@ -190,8 +189,10 @@ function openPage(target: Location): boolean {
   const samePaneSession = previous?.view === "pane" && next.view === "pane" && opensAgent(previous.arg) && opensAgent(next.arg);
   if (name === "timeline") setTimelinePane(true);
   const chat = name === "pane" && !!arg && typeof arg === "object" && ("agent" in arg || "draft" in arg);
-  show(name);
-  flushSync(() => openingChat(chat));
+  flushSync(() => {
+    openingChat(chat);
+    show(name);
+  });
   const mounted = view.mount(box, arg);
   refreshTopicSubscriptions();
   shownChanged();
@@ -228,12 +229,9 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 /// Plays the page's way in on its box; the compositor runs it, so the page draws as usual.
 function animateIn(box: HTMLElement, back: boolean) {
-  const move = movePlaying();
-  // The next conversation slides in as a captured page.
-  if (reduceMotion.matches || document.hidden || move === "next") return;
+  if (reduceMotion.matches || document.hidden) return;
   const phone = document.body.classList.contains("mobile");
-  // A card growing into the head, or back, carries the eye: the page under it only fades.
-  const { frames, ms } = MOTION[swipePlaying() ?? (move ? "fade" : pageMotion(phone, back, phone && canGoBack()))];
+  const { frames, ms } = MOTION[swipePlaying() ?? pageMotion(phone, back, phone && canGoBack())];
   for (const running of box.getAnimations()) running.cancel();
   box.animate(frames, { duration: ms, easing: EASE_OUT });
 }

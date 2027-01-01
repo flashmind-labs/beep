@@ -129,6 +129,7 @@ test("⇧⌘E hides the left panel completely on Home and in sessions, with a he
   await expect(side).toBeVisible();
   await expect(page.locator(".cc-side-show")).toHaveCount(0);
   await page.keyboard.press(`${modifier}+Shift+E`);
+  expect(await main.evaluate(el => el.getAnimations().length)).toBeGreaterThan(0);
   await expect(win).toHaveClass(/side-hidden/);
   await expect(side).toBeHidden();
   await expect(grip).toBeHidden();
@@ -144,9 +145,11 @@ test("⇧⌘E hides the left panel completely on Home and in sessions, with a he
   await expect(page.locator(".cc-side-show")).toHaveCount(0);
   expect(await page.evaluate(() => window.__navigation.storage()["beep.sideHidden"])).toBe("0");
 
-  // A session hides the sidebar on its own, its button beside the title, and keeps the choice made there.
+  // Entering and leaving a session swaps the sidebar layout at once without sliding `#main` or `#side`.
   await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
   await page.locator(".pj-det .pv-row").filter({ hasText: "Past session 0" }).click();
+  expect(await main.evaluate(el => el.getAnimations().length)).toBe(0);
+  expect(await side.evaluate(el => el.getAnimations().length)).toBe(0);
   await expect(page.locator(".ag-head")).toBeVisible();
   await expect(page.locator("#rail")).toBeHidden();
   await expect(side).toBeHidden();
@@ -159,10 +162,16 @@ test("⇧⌘E hides the left panel completely on Home and in sessions, with a he
   expect((btnBox?.x ?? 0) + (btnBox?.width ?? 0)).toBeLessThanOrEqual((headBox?.x ?? 0) + 2);
 
   await show.click();
+  expect(await main.evaluate(el => el.getAnimations().length)).toBeGreaterThan(0);
   await expect(page.locator("#rail")).toBeVisible();
   await expect(side).toBeHidden();
   await expect(page.locator(".cc-side-show")).toHaveCount(0);
   await page.keyboard.press(`${modifier}+Shift+E`);
   await expect(page.locator("#rail")).toBeHidden();
   expect(await page.evaluate(() => window.__navigation.storage()["beep.sideHidden"])).toBe("0");
+
+  await page.getByRole("button", { name: "Back" }).click();
+  expect(await main.evaluate(el => el.getAnimations().length)).toBe(0);
+  await expect(win).not.toHaveClass(/side-hidden/);
+  await expect(side).toBeVisible();
 });

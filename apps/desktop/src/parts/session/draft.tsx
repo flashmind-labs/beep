@@ -59,7 +59,7 @@ function drawFrame(project: string) {
   const body: ChatBody = document.createElement("div");
   body.className = "dbody agdraft-body"; body.id = "agbody";
   const draft = host = document.createElement("div"); draft.id = "agdraft"; body.append(draft);
-  const openProject = () => goBack({ view: "projects", arg: { project } }, true);
+  const openProject = () => goBack({ view: "projects", arg: { project } });
   machine.setState("", true);
   showSessionFrame({ head: <DraftHead project={project} openProject={openProject} machine={machine} />, field: null, place: null, body, hints: agentHints() }, false, () => { draftMessage.current = null; });
   draft.append(projectComp().form);

@@ -2,12 +2,11 @@
 // sessions that ended as a list. Home leaves Needs you to its queue.
 import type { ProjectWindowProps } from "../../stores/project/projectwindow.ts";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { flushSync } from "react-dom";
 import { Icon } from "../../ui/icons.tsx";
 import { AgentButton, type AgentButtonItem } from "../../parts/review/feedback-view.tsx";
 import { Button, IconButton, LineRow, onRowKey, useMobileLayout, WindowMark } from "../../ui/kit.tsx";
 import { openMenu, type MenuAction } from "../../ui/menu.tsx";
-import { EASE_IN_OUT, heroCard, motionAllowed, movePlaying, setHeroCard, withMove } from "../../ui/motion.ts";
+import { EASE_IN_OUT, motionAllowed } from "../../ui/motion.ts";
 import { isMobile, onPhone } from "../../ui/platform.ts";
 import { invoke } from "../../ui/tauri.ts";
 import type { AgentSession } from "../../stores/agents/agents-state.ts";
@@ -101,11 +100,10 @@ function dot(card: BoardCard) {
 /// A question's command and its answers share a line up to this many letters, so neither is cut.
 const INLINE_ASK = 48;
 
-/// A card as a row of a list section. A session's row opens with the page move.
+/// A card as a row of a list section.
 export function CardRow({ card }: { card: BoardCard }) {
   const action = card.action;
-  const open = card.session ? () => { setHeroCard(null); withMove("open", card.open); } : card.open;
-  return <LineRow events={{ ...card.windowProps?.clicks, ...card.windowProps?.menu, ...(card.chat ? sessionDrag(card.chat) : null) }} lead={card.lead} title={card.title} mark={card.mark} sub={<>{dot(card)}{card.sub}</>} dim={card.dim} otherWindow={card.otherWindow} rowTitle={card.hint ?? undefined} onOpen={open} onContext={card.menu ?? undefined}
+  return <LineRow events={{ ...card.windowProps?.clicks, ...card.windowProps?.menu, ...(card.chat ? sessionDrag(card.chat) : null) }} lead={card.lead} title={card.title} mark={card.mark} sub={<>{dot(card)}{card.sub}</>} dim={card.dim} otherWindow={card.otherWindow} rowTitle={card.hint ?? undefined} onOpen={card.open} onContext={card.menu ?? undefined}
     right={<>{card.command && <code className={card.command.length + (action?.kind === "answer" ? action.question.options.reduce((sum, option) => sum + option.name.length, 0) : 0) > INLINE_ASK ? "need-cmd long" : "need-cmd"} title={card.command}>{card.command}</code>}{action ? <ActionButton action={action} title={card.title}/> : card.foot}</>}/>;
 }
 
@@ -116,16 +114,7 @@ export function CardRow({ card }: { card: BoardCard }) {
 export function Board({ cards, more, lanes: drawn = LANES, spread = false }: { cards: readonly BoardCard[]; more: Partial<Record<Lane, () => void>>; lanes?: typeof LANES; spread?: boolean }) {
   const lanes = byLane(cards);
   const box = useTravel(cards);
-  const [, redraw] = useState(0);
   const mobile = useMobileLayout();
-
-  const open = (card: BoardCard) => {
-    if (!card.session) return card.open();
-    // The card takes the shared name before the page is captured.
-    setHeroCard(card.key);
-    flushSync(() => redraw(n => n + 1));
-    withMove("open", card.open);
-  };
 
   const heading = (lane: Lane, title: string) => <h4>{more[lane] ? <button type="button" onClick={more[lane]}>{title}</button> : title}<span>{lanes[lane].length || ""}</span></h4>;
 
@@ -144,7 +133,7 @@ export function Board({ cards, more, lanes: drawn = LANES, spread = false }: { c
     </div>
     : <div className={named(lane === "review" && long ? "bd-lane long" : "bd-lane", lane)} key={lane} style={share(lane)}>
       {heading(lane, title)}
-      <Cell columns={columns(lane)}>{lanes[lane].map(card => <Card key={card.key} card={card} mobile={mobile} open={() => open(card)}/>)}</Cell>
+      <Cell columns={columns(lane)}>{lanes[lane].map(card => <Card key={card.key} card={card} mobile={mobile}/>)}</Cell>
       {none(lane)}
     </div>)}</div>;
 }
@@ -157,15 +146,15 @@ const PHONE_COLUMNS: Record<Lane, number> = { needs: 1, working: 1, review: 2, d
 /// What an empty spread lane says on a computer.
 const NONE: Record<Lane, string> = { needs: "Nothing needs you", working: "Nothing working", review: "Nothing to review", done: "Nothing done yet" };
 
-export function Card({ card, mobile, open }: { card: BoardCard; mobile: boolean; open(): void }) {
-  const style = { opacity: card.dim ? .55 : undefined, viewTransitionName: heroCard() === card.key ? "board-hero" : undefined };
+export function Card({ card, mobile }: { card: BoardCard; mobile: boolean }) {
+  const style = card.dim ? { opacity: .55 } : undefined;
   const action = card.action;
   const title = <b>{card.title}{card.mark}</b>, line = <span className="sub">{mobile && card.lead}{dot(card)}<span>{card.sub}</span></span>;
   // A computer's card has Close in its head; any other button has its own line.
   const inHead = !mobile && action?.kind === "close";
 
   return <div {...card.windowProps?.clicks} {...card.windowProps?.menu} className={card.theirs ? "bd-card theirs" : "bd-card"} data-card={card.key} role="button" tabIndex={0} title={card.hint ?? undefined} style={style} {...(card.chat ? sessionDrag(card.chat) : null)}
-    onClick={open} onKeyDown={onRowKey(open)} onContextMenu={card.menu ? event => card.menu?.(event.nativeEvent) : card.windowProps?.menu.onContextMenu}>
+    onClick={card.open} onKeyDown={onRowKey(card.open)} onContextMenu={card.menu ? event => card.menu?.(event.nativeEvent) : card.windowProps?.menu.onContextMenu}>
     {mobile ? <>
       {card.otherWindow ? <em className="cc-win-t">{title}<WindowMark /></em> : title}
       {line}
@@ -278,7 +267,7 @@ function useTravel(cards: readonly BoardCard[]) {
 
   if (lanes !== last.current.lanes) {
     const shown = box.current?.offsetParent ? box.current : null;
-    last.current = { lanes, before: last.current.lanes && shown && motionAllowed() && !movePlaying() ? places(shown).found : null, laneOf: last.current.laneOf };
+    last.current = { lanes, before: last.current.lanes && shown && motionAllowed() ? places(shown).found : null, laneOf: last.current.laneOf };
   }
 
   useLayoutEffect(() => {

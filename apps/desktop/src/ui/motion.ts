@@ -1,7 +1,6 @@
-// Navigation motion: one short transition per move, never ambient. A board
-// card grows into the session's head and back; the next conversation slides in; a
-// two-finger swipe carries the page back or forward. A jump glides or snaps to its
-// place, and a list of cards scrolls a card at a time with inertia.
+// Navigation motion: one short transition per move, never ambient. A two-finger
+// swipe carries the page back or forward, a jump glides or snaps to its place,
+// and a list of cards scrolls a card at a time with inertia.
 
 import { isTouchDevice } from "./platform.ts";
 
@@ -11,36 +10,16 @@ export const EASE_IN_OUT = "cubic-bezier(0.77, 0, 0.175, 1)";
 /// `--dur-move`, for what the script animates.
 const SLIDE_MS = 200;
 
-export type Move = "open" | "back" | "next";
-
-let playing: Move | null = null;
-/// The board card that shares its shape with the open session's head.
-let hero: string | null = null;
-
-export const heroCard = () => hero;
-export function setHeroCard(key: string | null) { hero = key; }
-
-/// The move playing, if any, which decides how the page under it comes in.
-export const movePlaying = () => playing;
-
 /// Whether motion may play now: not under reduced motion, nor in a hidden window.
 export const motionAllowed = () =>
   !window.matchMedia("(prefers-reduced-motion: reduce)").matches && !document.hidden;
 
-/// Runs `step`, which changes the page, as one transition. The page changes a
-/// frame later, after the old one is captured; without support, or when motion
-/// is off, it changes at once.
-export function withMove(move: Move, step: () => void) {
-  if (playing || !motionAllowed() || typeof document.startViewTransition !== "function") return step();
-  const root = document.documentElement;
-  const done = () => { playing = null; delete root.dataset.move; };
-  playing = move;
-  root.dataset.move = move;
-  document.startViewTransition(step).finished.then(done, done);
-}
-
 /// Stops the slide of the left column that plays now, if any, and leaves the column as the page lays it out.
 let stopSlide = () => {};
+
+export function cancelSlide() {
+  stopSlide();
+}
 
 /// Runs `step`, which shows or hides the left column `aside` at once, and slides it and `main`
 /// from where they stood to their new places. Only transforms move: `main` lays out once, at its new width.

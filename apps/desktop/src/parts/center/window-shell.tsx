@@ -11,7 +11,7 @@ import { conversationAppearance } from "../../ui/conversation-appearance.ts";
 import { onStorageChange } from "../../ui/storage.ts";
 import { readWindowPreference, windowPreferenceKey, writeWindowPreference } from "../../ui/window-layout.ts";
 import { HazeArt } from "../../ui/painted-art.tsx";
-import { slideColumn } from "../../ui/motion.ts";
+import { cancelSlide, slideColumn } from "../../ui/motion.ts";
 import type { ViewName } from "../../stores/center/state.ts";
 
 /// The places of the window that modules fill.
@@ -131,21 +131,29 @@ function SideEffects() {
   const view = useStore(shell, s => s.view);
   const timelineSplit = useStore(shell, s => s.timelineSplit);
   const collapsed = sideCollapsed(side), rail = !!side.rail, hidden = sideHidden(side);
+  const wasInChat = useRef(side.inChat);
 
   useLayoutEffect(() => {
-    const side = hosts.get("side"), win = side?.parentElement;
-    if (!side || !win) return;
+    const inChatChanged = wasInChat.current !== side.inChat;
+    wasInChat.current = side.inChat;
+    const sideEl = hosts.get("side"), win = sideEl?.parentElement;
+    if (!sideEl || !win) return;
     const draw = () => {
       win.classList.toggle("side-hidden", hidden);
       win.classList.toggle("side-collapsed", !hidden && collapsed);
       win.classList.toggle("rail-on", rail);
     };
 
+    // Entering or leaving a conversation switches layout at once. Only toggling the sidebar slides it.
+    if (inChatChanged) {
+      cancelSlide();
+      return draw();
+    }
     if (win.classList.contains("side-hidden") === hidden) return draw();
     // Out goes the column that showed, in comes the one that will.
     const railSlides = hidden ? win.classList.contains("rail-on") : rail;
-    slideColumn(railSlides ? win.querySelector<HTMLElement>("#rail") : side, hosts.get("main") ?? null, draw);
-  }, [hidden, collapsed, rail]);
+    slideColumn(railSlides ? win.querySelector<HTMLElement>("#rail") : sideEl, hosts.get("main") ?? null, draw);
+  }, [side.inChat, hidden, collapsed, rail]);
 
   useLayoutEffect(() => {
     const main = hosts.get("main");
