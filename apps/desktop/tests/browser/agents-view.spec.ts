@@ -56,6 +56,13 @@ test("the Agents view shows a lane per agent, their messages in order, and sends
     .toEqual([["impl", { steer: { text: "Handle quoted newlines" } }]]);
 
   await expect(agents.getByRole("status")).toHaveText("Sent to implementer: Handle quoted newlines");
+  // A member's page of the same family keeps the turns while it asks again.
+  await page.evaluate(agent => { window.__navigation.hold("agent_family"); window.__navigation.open({ agent }); }, member("impl", "implementer", "working", 0));
+  await page.getByRole("radio", { name: "Agents" }).click();
+  await expect(agents.locator(".agmap-scroll")).toBeVisible();
+  await page.evaluate(agent => { window.__navigation.release("agent_family"); window.__navigation.open({ agent }); }, lead);
+  await page.getByRole("radio", { name: "Agents" }).click();
+
   await page.getByRole("radio", { name: "Chat" }).click();
   await expect(page.locator("#agbody").getByText("Build the CSV importer")).toBeVisible();
 });

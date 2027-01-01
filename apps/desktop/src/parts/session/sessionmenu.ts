@@ -10,6 +10,7 @@ import { invoke, nativeFiles, useBuildCapabilities } from "../../ui/tauri.ts";
 import { ensureMac } from "../../stores/machines/machine-store.ts";
 import { openInEditor, remoteEditorsLine, remoteFolders } from "../project/editors.ts";
 import { sessionHref } from "../../stores/agents/nesting-state.ts";
+import { forgetMember } from "../../stores/agents/family.ts";
 import type { AgentRow } from "../../stores/agents/agents-state.ts";
 import { parentSession, sessions } from "../../stores/agents/sessions.ts";
 import { type SideWork, canGiveToManager, sessionOffers, stopAllAsks } from "../../stores/agents/sessionmenu-state.ts";
@@ -211,6 +212,7 @@ export async function sessionMenu(e: MouseEvent, s: AgentRow, open: (s: AgentRow
           action: "Delete",
           run: async () => {
             await invoke("agent_delete", at);
+            forgetMember(s.machine_id, s.id);
             forgetView(s.machine_id, s.id);
             forgetTranscript(openOf(s));
             forgetLog(s);

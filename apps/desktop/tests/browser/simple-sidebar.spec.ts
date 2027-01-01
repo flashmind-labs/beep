@@ -24,7 +24,10 @@ test("picking another project in the heading keeps the typed task", async ({ pag
 
 test("a conversation has its project's sessions beside it once the column is brought back", async ({ page }) => {
   const running = [chat("asks", "Deploy notes", "asking"), chat("idle", "Fix the build", "idle"), chat("other", "Other work", "working", "/srv/other")];
-  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project"), project("team/other", "/srv/other")], running), agent_sessions: running, project_sessions: running.slice(0, 2) });
+  // Started by the idle chat in the other project.
+  const away = { ...chat("away", "Away child", "asking", "/srv/other"), parent: { machine_id: running[1].machine_id, id: "idle", key: "", independent: true, root: "idle", root_machine_id: running[1].machine_id } };
+  const view = { session: running[1], plan: [], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null, entries: [] };
+  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project"), project("team/other", "/srv/other")], running), agent_sessions: [...running, away], project_sessions: running.slice(0, 2), agent_views: { idle: view, away: { ...view, session: away }, other: { ...view, session: running[2] } } });
   const rail = page.locator("#rail");
   await page.evaluate(agent => window.__navigation.open({ agent: agent as never }), running[1]);
   await expect(page.locator("#agshell")).toBeVisible();
@@ -34,8 +37,13 @@ test("a conversation has its project's sessions beside it once the column is bro
   const reads = () => page.evaluate(() => window.__navigation.calls().filter(call => ["project_sessions", "follow_project"].includes(call.command)).length);
   expect(await reads()).toBe(0);
   await showSide(page);
-  await expect(rail.locator(".pj-li .t b")).toHaveText(["Deploy notes", "Fix the build"]);
+  await expect(rail.locator(".pj-li .t b")).toHaveText(["Deploy notes", "Fix the build", "Away child"]);
   await expect(rail.locator('.pj-li[aria-current="true"]')).toContainText("Fix the build");
+
+  // A child in another project keeps its chat's panel, and stays picked there.
+  await rail.locator(".pj-li.kid").click();
+  await expect(rail.locator('.pj-li[aria-current="true"]')).toContainText("Away child");
+  await expect(rail.locator(".pj-active-name b")).toHaveText("widget");
 
   // Its plus starts another in the project, and All projects brings the sidebar back.
   await rail.getByRole("button", { name: `New conversation in ${projectName}`, exact: true }).click();

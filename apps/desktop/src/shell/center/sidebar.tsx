@@ -40,7 +40,8 @@ import { thisMacRow, type MacRow } from "../../parts/machines/machine-state.ts";
 import { placeOf } from "../../stores/agents/place.ts";
 import { newChatTarget } from "../../stores/project/agent.ts";
 import { runningKey } from "../../stores/agents/running-state.ts";
-import { familyStore } from "../../stores/agents/family.ts";
+import { familyRows, familyStore } from "../../stores/agents/family.ts";
+import { chatOf } from "../../stores/agents/nesting-state.ts";
 import { pluginsStore } from "../../stores/plugins/plugins-state.ts";
 
 function registerSidebarGroup<T>(name: string, group: SidebarGroup<T>) {
@@ -53,8 +54,9 @@ export function paneOn(): { view: View | null } {
 }
 
 /// The project on screen, its page or a session of it, and the machine
-/// its start input opens on; null elsewhere.
-export function projectHere() {
+/// its start input opens on; null elsewhere. With `listed`, a session another started counts as
+/// its chat, whose project's list has it.
+export function projectHere(listed = false) {
   const page = currentLocation(), arg = page?.view === "pane" ? page.arg : null;
   const target = arg && typeof arg === "object" ? arg : null, wanted = target && "agent" in target ? target.agent : null;
   // A conversation being opened is the page's own, while the pane still holds the last one.
@@ -62,7 +64,8 @@ export function projectHere() {
   const draft = !chatOpening ? AG.draft : target && "draft" in target ? target.draft.project : null;
   if (view === "agent" && draft) return { project: draft, machine: null };
   // The session on screen, which the pane may have moved to since the window opened it.
-  const open = chatOpening ? wanted : AG.page?.session ?? wanted;
+  const shown = chatOpening ? wanted : AG.page?.session ?? wanted;
+  const open = listed && shown ? chatOf(familyRows(), shown) : shown;
   const agent = view === "agent" && open ? { machine_id: open.machine_id, cwd: open.cwd, main: placeOf(open)?.main } : null;
   return newChatTarget({ shown: page?.view ?? null, picked: state.picked, view, agent, mac: MACHINES.mac?.id }, state.home?.projects);
 }
@@ -90,7 +93,7 @@ function railNow(): Rail | null {
   const { side } = shell.getState(), alone = aloneProject();
   if (alone) return { kind: "project", project: alone };
 
-  const project = inChat() ? projectHere()?.project : null;
+  const project = inChat() ? projectHere(true)?.project : null;
   if (!project || !projectRows()?.some(row => row.name === project)) return null;
   return !sideHidden({ ...side, inChat: true }) || railProject(side.rail) === project ? { kind: "project", project } : null;
 }
@@ -122,7 +125,7 @@ sessionsRead.add(() => {
 
 // The open chat's finished children come with its family.
 familyStore.subscribe((now, was) => {
-  if (now && now.agents !== was?.agents && now.agents.length) drawRail();
+  if (now && now.agents !== was?.agents && (now.agents.length || was?.agents.length)) drawRail();
 });
 
 /// The running key of the session on screen; null for a draft or none.
@@ -132,7 +135,7 @@ const openKey = () => AG.open && !AG.draft ? runningKey({ machine_id: AG.open.ma
 // round to the first; ⌃⇧Tab the one before. A side pane with focus takes it for its tabs first.
 document.addEventListener("keydown", e => {
   if (e.key !== "Tab" || !e.ctrlKey || e.altKey || e.metaKey || e.isComposing || currentLocation()?.view !== "pane") return;
-  const project = projectHere()?.project, running = project ? runningNow(project) : [];
+  const project = projectHere(true)?.project, running = project ? runningNow(project) : [];
   if (!running.length) return;
   e.preventDefault();
   e.stopImmediatePropagation();

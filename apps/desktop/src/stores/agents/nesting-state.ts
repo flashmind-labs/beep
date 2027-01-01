@@ -82,6 +82,20 @@ export function subitems(chats: readonly Placeable[], started: readonly AgentSes
   return under;
 }
 
+/// The chat `session` lists under in `rows`; itself when it is a chat of its own.
+export function chatOf<Row extends Pick<AgentSession, "machine_id" | "id" | "status"> & Started>(rows: readonly Row[], session: Row): Row {
+  const from = starters(rows), hidden = hides(rows);
+  let at = rows.find(row => same(row, session)) ?? session;
+
+  for (let depth = 0; depth < MAX_DEPTH && hidden(at); depth++) {
+    const parent = from(at);
+    if (!parent) break;
+    at = parent;
+  }
+
+  return at;
+}
+
 /// `rows` with each child right under its parent, in the order the list had
 /// them: a child is not a top-level row. A child whose parent is not listed
 /// (another machine is off, the parent was deleted) stays top-level.

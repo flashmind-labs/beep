@@ -186,7 +186,8 @@ test("the rail lists what a chat started under it: what runs or asks always, the
   const home = { machines: [], projects: [project], running: [lead, other].map(row => ({ ...row, kind: "agent" })), needs_you: [] };
   const view = { session: lead, plan: [], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null, entries: [] };
   await openDesktop(page, false, {
-    center_home: home, agent_sessions: [lead, other, working, asking], project_sessions: [], agent_view: view,
+    center_home: home, agent_sessions: [lead, other, working, asking], agent_deletable: true, project_sessions: [], agent_view: view,
+    agent_views: Object.fromEntries([lead, other, working, asking, done].map(session => [session.id, { ...view, session }])),
     agent_family: { agents: [lead, working, asking, done].map(row => ({ ...row, tokens: 1, turns: 1 })), turns: [], more: false },
     center_window_alone: { kind: "project", project: projectName },
   });
@@ -206,6 +207,18 @@ test("the rail lists what a chat started under it: what runs or asks always, the
   await expect(kids).toHaveCount(3);
   await expect(rows.first()).toHaveText("Lead chat");
   await page.evaluate(() => window.__navigation.release("agent_family"));
+
+  // A chat stays while a subitem matches the filter.
+  const filter = rail.getByPlaceholder("Filter sessions");
+  await filter.fill("finished");
+  await expect(rows.first()).toHaveText("Lead chat");
+  await expect(rail).not.toContainText("Other chat");
+  await filter.fill("");
+
+  await rail.locator(".pj-li.kid").filter({ hasText: "Finished child" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(kids).toHaveText(["Working child", "Asking child"]);
 
   await rail.locator(".pj-li").filter({ hasText: "Other chat" }).click();
   await expect(kids).toHaveText(["Working child", "Asking child"]);

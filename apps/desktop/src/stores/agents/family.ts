@@ -52,13 +52,25 @@ export function familyMembers(page: AgentPage): readonly FamilyMember[] {
   if (family?.open === open) return family.agents;
 
   const root = familyRoot(familyRows(), page.session);
-  // Another page of the same family keeps the members it had until the answer.
-  const agents = family?.root.id === root.id && family.root.machine_id === root.machine_id ? family.agents : [];
+  // Another page of the same family keeps what it had until the answer.
+  const had = family?.root.id === root.id && family.root.machine_id === root.machine_id ? family : null;
+  const { agents, turns, more, answeredAt } = had ?? { agents: [], turns: [], more: false, answeredAt: 0 };
   seen = sessions;
-  familyStore.setState({ open, root, agents, turns: [], more: false, answeredAt: 0, members: familyOf(mergeFamily(sessions, agents), root), view: "chat" }, true);
+  familyStore.setState({ open, root, agents, turns, more, answeredAt, members: familyOf(mergeFamily(sessions, agents), root), view: "chat" }, true);
   void ask(open, null);
 
   return agents;
+}
+
+/// Drops a deleted session from the kept members: no live row tells of an ended one.
+export function forgetMember(machine: string, session: string) {
+  const family = familyStore.getState();
+  if (!family) return;
+  const agents = family.agents.filter(row => row.machine_id !== machine || row.id !== session);
+  if (agents.length === family.agents.length) return;
+
+  familyStore.setState({ agents, members: familyOf(mergeFamily(sessions, agents), family.root) });
+  for (const f of familyRead) f();
 }
 
 /// Asks `machine` for the open family again, after something was sent there.

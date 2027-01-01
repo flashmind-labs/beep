@@ -116,7 +116,9 @@ function RailList({ running, past, under, hasMore, loadingMore, loadMore, curren
     sized.observe(box);
     return () => sized.disconnect();
   }, [checkClear]);
-  const matches = (row: AgentRow) => !needle || (row.title || agentName(row.agent)).toLowerCase().includes(needle);
+  const named = (row: AgentRow) => !needle || (row.title || agentName(row.agent)).toLowerCase().includes(needle);
+  // A chat stays while one of its subitems matches.
+  const matches = (row: RunningAgent | SessionRow) => named(row) || !!under.get(runningKey(row))?.some(n => named(n.row));
   const working: RunningAgent[] = [], idle: RunningAgent[] = [];
   for (const session of running) {
     if (matches(session)) (sessionIdle(session) ? idle : working).push(session);
