@@ -2,6 +2,7 @@
 // so it can be tested.
 import { agentName, type AgentQuestion, type RunningAgent } from "../agents/running-state.ts";
 import type { AgentSession } from "../agents/agents-state.ts";
+import { hides } from "../agents/nesting-state.ts";
 import type { MachineTraffic } from "../machines/traffic-state.ts";
 import type { CardStats, MachineCard } from "../../parts/machines/machine-state.ts";
 import type { ProjectRow } from "../project/projects-state.ts";
@@ -80,7 +81,7 @@ export function needsLine(n: Pick<NeedsYou, "agent" | "title" | "machine_name"> 
 /// drops `start` when `session` already arrived or is not a top-level live row.
 export function startedInHome(home: HomeView, start: string, session: AgentSession): HomeView {
   if (!home.running) return home;
-  const live = session.status !== "ended" && !session.reviewer && !session.parent;
+  const live = session.status !== "ended" && !session.reviewer && !hides(home.running)(session);
   const named: RunningAgent = { ...session, kind: "agent" };
   const hadStart = home.running.some(r => r.id === start);
   const hadSession = home.running.some(r => r.machine_id === session.machine_id && r.id === session.id);

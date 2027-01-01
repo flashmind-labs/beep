@@ -4,12 +4,7 @@
 
 use super::{
     Fleet,
-    asked::{
-        BEFORE_ACCOUNTS, BEFORE_AGY_MOVES, BEFORE_ASSISTANT, BEFORE_FAMILY, BEFORE_TIMELINE,
-        newer_than,
-    },
-    session_lists::{SessionRow, overlay},
-    session_mirror::Link,
+    asked::{BEFORE_ACCOUNTS, BEFORE_AGY_MOVES, BEFORE_ASSISTANT, BEFORE_TIMELINE, newer_than},
     view_signal::{Change, ring},
 };
 use crate::{
@@ -116,8 +111,8 @@ pub struct TimelineTurnRow {
 
 #[derive(Debug, Serialize)]
 pub struct OutdatedMachine {
-    machine_id: String,
-    machine_name: String,
+    pub(crate) machine_id: String,
+    pub(crate) machine_name: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -275,123 +270,10 @@ pub async fn agent_timeline(
     })
 }
 
-/// A member of a family: its row, and what it used.
-#[derive(Debug, Serialize)]
-pub struct FamilyAgent {
-    #[serde(flatten)]
-    session: SessionRow,
-    tokens: u64,
-    turns: u32,
-}
-
-/// The sessions under one root, across machines.
-#[derive(Debug, Serialize)]
-pub struct FamilyPage {
-    agents: Vec<FamilyAgent>,
-    more: bool,
-    needs_update: Vec<OutdatedMachine>,
-}
-
-/// The sessions under the root `session`, live and finished, on the online
-/// agent machines (or the one named).
-pub async fn agent_family(
-    fleet: State<Arc<Fleet>>,
-    machine_id: Option<String>,
-    session: SessionId,
-) -> Result<FamilyPage> {
-    let targets = hosts(&fleet)
-        .into_iter()
-        .filter(|host| machine_id.as_ref().is_none_or(|id| host.machine_id == *id));
-
-    let (fleet_ref, session) = (&*fleet, &session);
-    let asks = targets.map(|host| async move {
-        let Some(machine) = fleet_ref.member(&host.machine_id) else {
-            return (Vec::new(), false, None);
-        };
-        let outdated = OutdatedMachine {
-            machine_id: host.machine_id.clone(),
-            machine_name: host.machine_name.clone(),
-        };
-        let supported = machine == fleet_ref.id()
-            || newer_than(
-                fleet_ref.status().version(machine).as_deref(),
-                &BEFORE_FAMILY,
-            );
-        if !supported {
-            return (Vec::new(), false, Some(outdated));
-        }
-
-        let Ok(client) = fleet_ref.client(machine).await else {
-            return (Vec::new(), false, None);
-        };
-        match timeout(MACHINE_LIMIT, sessions::family(&client, session.clone())).await {
-            Ok(Ok(Some((members, more)))) => {
-                let rows = members
-                    .into_iter()
-                    .filter_map(|info| family_agent(fleet_ref, machine, info))
-                    .collect();
-                (rows, more, None)
-            }
-            Ok(Ok(None)) => (Vec::new(), false, Some(outdated)),
-            Ok(Err(_)) | Err(_) => (Vec::new(), false, None),
-        }
-    });
-
-    let results = stream::iter(asks)
-        .buffer_unordered(IN_FLIGHT)
-        .collect::<Vec<_>>()
-        .await;
-
-    let mut page = FamilyPage {
-        agents: Vec::new(),
-        more: false,
-        needs_update: Vec::new(),
-    };
-    for (agents, more, outdated) in results {
-        page.agents.extend(agents);
-        page.more |= more;
-        page.needs_update.extend(outdated);
-    }
-    page.agents.sort_by(|a, b| {
-        let (a, b) = (&a.session, &b.session);
-        b.started_at
-            .cmp(&a.started_at)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    page.needs_update
-        .sort_by(|a, b| a.machine_name.cmp(&b.machine_name));
-
-    Ok(page)
-}
-
-/// `info` of `machine` as a member row; `None` when it is being deleted.
-fn family_agent(
-    fleet: &Fleet,
-    machine: EndpointId,
-    info: agent::SessionInfo,
-) -> Option<FamilyAgent> {
-    let link = Link {
-        parent: info.parent.clone(),
-        reviewer: info.reviewer,
-    };
-    let (tokens, turns) = (info.tokens, info.turns);
-    let mut session = listing::beep_session(&fleet.host_of(machine), info);
-
-    overlay(fleet, &mut session).then(|| FamilyAgent {
-        session: SessionRow {
-            parent: link.parent(&session.machine_id),
-            background: link.background(),
-            ..SessionRow::from(session)
-        },
-        tokens,
-        turns,
-    })
-}
-
 /// The most transcript entries one view reads at once.
 const MAX_ENTRIES: u32 = 200;
 /// Machines asked at once.
-const IN_FLIGHT: usize = 4;
+pub(crate) const IN_FLIGHT: usize = 4;
 /// How long an order to a session may take.
 const ORDER_WAIT: Duration = Duration::from_secs(10);
 /// How long a closed session gets to stop: the node gives its agent two
@@ -446,7 +328,7 @@ pub fn hosts(fleet: &Fleet) -> Vec<AgentHost> {
 
 /// How long one machine gets, all told, to answer a listing: its
 /// connection, then its answer.
-const MACHINE_LIMIT: Duration = Duration::from_secs(5);
+pub(crate) const MACHINE_LIMIT: Duration = Duration::from_secs(5);
 /// How long a scan of what a machine's agents keep may take.
 const SCAN_LIMIT: Duration = Duration::from_secs(8);
 

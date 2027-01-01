@@ -9,6 +9,7 @@ import { copyCode } from "./turnrows.ts";
 import { AG, type AgentRow, type AgentSession, openOf, where } from "../../stores/agents/agents-state.ts";
 import { fullPic } from "./images.tsx";
 import { childRow, findLinkedSession, linkedModel, linkedSession, parseSessionRef, type SessionLinkRef } from "../../stores/agents/nesting-state.ts";
+import { familyRows } from "../../stores/agents/family.ts";
 import { parentSession, keepNativeSession, nextSessions, sessions } from "../../stores/agents/sessions.ts";
 import { showChanges } from "./changes.ts";
 import { turnsOf, clickedRow, drawAgentBody, jumpToLatest, closeSub } from "./logview.tsx";
@@ -255,7 +256,8 @@ function toggleRow(opened: Set<number>, at: number) {
 /// push does not end it); one still missing is gone, which the log says. Nothing comes back, and no note
 /// is set, once the session the click was in is no longer the open one.
 async function kidSession(id: string, key?: string) {
-  const row = childRow(sessions, id, key);
+  // A finished one may have left the list: its parent's family still has it.
+  const row = childRow(familyRows(), id, key);
   if (row) return row;
   const o = AG.open;
   const until = Date.now() + KID_WAIT_MS;

@@ -12,7 +12,7 @@ import { connection, type MachinesReach } from "../machines/machine-state.ts";
 // answer it: `agentnew` is the start form, `agent` one session, `agents`
 // every session. They run in the bar and in the window's pane alike. This
 // file holds their shared types and state, and the Every session list.
-import { type Nested, nest, splitEnded } from "../../stores/agents/nesting-state.ts";
+import { type Nested, hides, nest, splitEnded } from "../../stores/agents/nesting-state.ts";
 import { parentSession, ensureSessions, sessions, sessionsRead } from "../../stores/agents/sessions.ts";
 import { AMBIENT_MS, ambient } from "../../ui/active.ts";
 import { leavePane } from "./pane-tabs.ts";
@@ -119,7 +119,8 @@ let listPage: BarPageSlot | null = null;
 /// Reads the sessions into the list's store, and opens its page when another
 /// replaced it.
 export function drawAgents(loading: boolean) {
-  const visible = sessions.filter(s => !s.parent && sessionVisible(s)), nested = nest(visible);
+  const hidden = hides(sessions);
+  const visible = sessions.filter(s => !hidden(s) && sessionVisible(s)), nested = nest(visible);
   const split = splitEnded(nested, row => !row.reviewer && shownStatus(row) === "ended");
   const listed = (n: Nested): ListedSession => ({ session: n.row, row: sessionRow(n) });
   const live = split.live.map(listed), ended = split.ended.map(listed);

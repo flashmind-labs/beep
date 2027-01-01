@@ -5,7 +5,10 @@ test("Antigravity shows native and Beep children and opens the native transcript
   const parent = exampleSession({ agent: "agy", title: "Parent session", status: "idle" as const, question: null });
   const child = { ...parent, id: "subagent:agy:native-child", title: "Review fixtures", status: "working", external: true };
   const view = { plan: [], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null };
-  await openDesktop(page, false, { agent_views: {
+  // One that ended and left the list: only the parent's family has it.
+  const finished = { ...parent, id: "finished-child", agent: "codex", title: "Write the docs", status: "ended", parent: { machine_id: parent.machine_id, id: parent.id, key: "" }, tokens: 12_400, turns: 1 };
+  await openDesktop(page, false, { agent_family: { agents: [finished], more: false, needs_update: [] }, agent_views: {
+    [finished.id]: { ...view, session: finished, entries: [{ kind: "agent", text: "The docs are written." }] },
     [parent.id]: { ...view, session: parent, entries: [
       { kind: "user", text: "Check the tests and the docs" },
       { kind: "tool", text: "Review fixtures [in_progress]\n[steps] 1\n[agent] self\n[session] subagent:agy:native-child" },
@@ -21,6 +24,7 @@ test("Antigravity shows native and Beep children and opens the native transcript
   await expect(pane).toMatchAriaSnapshot(`
     - button /Review fixtures.*working/
     - button /Check the docs.*working/
+    - button /Write the docs.*done · 12K tok/
   `);
   await pane.getByRole("button", { name: /Review fixtures/ }).click();
   await expect(page.getByText("I found the fixture.")).toBeVisible();
@@ -30,6 +34,16 @@ test("Antigravity shows native and Beep children and opens the native transcript
   await back.click();
   await expect(page.getByText("Check the tests and the docs")).toBeVisible();
   await expect(page.getByText("I found the fixture.")).toBeHidden();
+  // The finished one opens too.
+  await page.getByRole("tab", { name: /Subagents/ }).click();
+  await expect(pane).toMatchAriaSnapshot(`
+    - button /Review fixtures/
+    - button /Check the docs/
+    - button /Write the docs/
+  `);
+  await expect(pane.getByRole("button", { name: /Review fixtures/ })).toHaveCount(1);
+  await pane.getByRole("button", { name: /Write the docs/ }).click();
+  await expect(page.getByText("The docs are written.")).toBeVisible();
   await back.click();
   await expect(page.locator("#title")).toHaveText("Home");
 });

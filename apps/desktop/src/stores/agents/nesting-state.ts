@@ -26,9 +26,9 @@ type Started = Partial<Pick<AgentSession, "parent" | "machine_id" | "cwd">>;
 export const startedBy = (rows: readonly AgentSession[], s: Started): AgentSession | undefined => starters(rows)(s);
 
 /// `startedBy` for many sessions of the same `rows`, which are read once.
-export function starters(rows: readonly AgentSession[]): (s: Started) => AgentSession | undefined {
-  const byId = new Map<string, AgentSession>();
-  const keep = (machine: string, name: string, row: AgentSession) => { if (!byId.has(`${machine}\n${name}`)) byId.set(`${machine}\n${name}`, row); };
+export function starters<Row extends Pick<AgentSession, "machine_id" | "id">>(rows: readonly Row[]): (s: Started) => Row | undefined {
+  const byId = new Map<string, Row>();
+  const keep = (machine: string, name: string, row: Row) => { if (!byId.has(`${machine}\n${name}`)) byId.set(`${machine}\n${name}`, row); };
 
   for (const row of rows) keep(row.machine_id, row.id, row);
 
@@ -37,6 +37,16 @@ export function starters(rows: readonly AgentSession[]): (s: Started) => AgentSe
     if (!p) return undefined;
     return byId.get(`${p.machine_id}\n${p.id}`) ?? (p.key !== "" ? byId.get(`${p.machine_id}\n${p.key}`) : undefined);
   };
+}
+
+/// An independent child's parent has ended, so the child is a chat of its own.
+const released = (s: Started, parent: { status: string | null } | undefined) => !!s.parent?.independent && (!parent || parent.status === "ended");
+
+/// Whether a session of `rows` shows only under the session that started it,
+/// not as a chat of its own.
+export function hides(rows: readonly { machine_id: string; id: string; status: string | null }[]): (s: Started) => boolean {
+  const from = starters(rows);
+  return s => !!s.parent && !released(s, from(s));
 }
 
 /// `rows` with each child right under its parent, in the order the list had
@@ -50,7 +60,7 @@ export function nest(rows: AgentSession[]): Nested[] {
 
   for (const row of rows) {
     const parent = from(row);
-    if (!parent || parent === row) continue;
+    if (!parent || parent === row || released(row, parent)) continue;
     kids.set(parent, [...(kids.get(parent) ?? []), row]);
     nested.add(row);
   }

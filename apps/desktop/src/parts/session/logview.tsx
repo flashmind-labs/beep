@@ -36,6 +36,8 @@ import { logStale, stoppingNow } from "./open-state.ts";
 import { redrawAgentHints } from "./session-head.tsx";
 import { promptParts } from "../../stores/agents/promptparts-state.ts";
 import { childRow, machineName, startedBy } from "../../stores/agents/nesting-state.ts";
+import { familyMembers, familyRead, familyRows } from "../../stores/agents/family.ts";
+import type { FamilyMember } from "../../stores/agents/family-state.ts";
 import { nativeSessionBrief, parentSession, sessions, sessionsRead } from "../../stores/agents/sessions.ts";
 import { isNativeSession } from "../../stores/agents/native-session-state.ts";
 import { fillAgentPics } from "./images.tsx";
@@ -79,6 +81,7 @@ openedChanged.follow(key => {
   });
 });
 sessionsRead.add(() => { if (AG.page) drawPane(paneSubs(AG.page)); });
+familyRead.add(() => { if (AG.page) drawPane(paneSubs(AG.page)); });
 
 /// Draws the log again. `keep` finds the row the reader just opened or
 /// folded, which stays where it is on screen. With `older` it is the row in
@@ -547,10 +550,13 @@ function unshownChildren(p: AgentPage) {
     if (matched) seen.add(`${matched.machine_id}\0${matched.id}`);
   }
 
-  return sessions
+  familyMembers(p);
+  const rows = familyRows();
+  return rows
     .filter(row => {
-      if (row.reviewer) return false;
-      const parent = startedBy(sessions, row);
+      // A harness's own subagent always has its card in the log.
+      if (row.reviewer || isNativeSession(row.id)) return false;
+      const parent = startedBy(rows, row);
       if (!parent || parent.machine_id !== p.session.machine_id || parent.id !== p.session.id) return false;
       const full = row.machine_name ? `${row.id}@${machineName(row.machine_name)}` : row.id;
       return !seen.has(row.id) && !seen.has(full) && !seen.has(`${row.machine_id}\0${row.id}`);
@@ -558,11 +564,12 @@ function unshownChildren(p: AgentPage) {
     .sort((a, b) => a.started_at - b.started_at);
 }
 
-function unshownChildRow(row: typeof sessions[number], index: number): SubagentRow {
+function unshownChildRow(row: typeof sessions[number], index: number, kept: readonly FamilyMember[]): SubagentRow {
   const working = sessionRuns(row), asking = row.status === "asking";
   const st = asking ? "needs you" : working ? "working" : "done";
   const model = row.model ? modelLabel(knownModels(row.machine_id, row.agent), row.model) : null;
-  const meta = [model, st].filter(Boolean).join(" · ");
+  const tokens = st === "done" ? kept.find(member => member.machine_id === row.machine_id && member.id === row.id)?.tokens : 0;
+  const meta = [model, st, tokens ? `${tokenCount(tokens)} tok` : null].filter(Boolean).join(" · ");
   const id = row.machine_name ? `${row.id}@${machineName(row.machine_name)}` : row.id;
   return {
     at: -(index + 1),
@@ -581,8 +588,17 @@ function unshownChildRow(row: typeof sessions[number], index: number): SubagentR
 
 function paneSubs(p: AgentPage) {
   const open = subagentsShown(p).filter(at => !closedSubs.has(subKey(at)));
-  const rows = [...open.map(at => subData(at, true)), ...unshownChildren(p).map(unshownChildRow)];
+  const kept = familyMembers(p);
+  const rows = [...open.map(at => subData(at, true)), ...unshownChildren(p).map((row, index) => unshownChildRow(row, index, kept))].map(withProject);
   return { rows, count: rows.length };
+}
+
+/// `row` tagged with its project, when it works in another one than its parent.
+function withProject(row: SubagentRow): SubagentRow {
+  if (row.target.kind !== "child") return row;
+  const kid = childRow(familyRows(), row.target.id, row.target.key);
+  const project = kid?.parent?.independent ? sessionProject(kid)?.label : undefined;
+  return project ? { ...row, project } : row;
 }
 
 /// Takes a finished subagent's row out of the pane.

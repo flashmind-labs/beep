@@ -4,13 +4,19 @@
 use super::starts::Starts;
 use crate::fleet::{
     Fleet,
+    agents::{IN_FLIGHT, MACHINE_LIMIT, OutdatedMachine, hosts},
+    asked::{BEFORE_FAMILY, newer_than},
     session_lists::{SessionRow, overlay},
     session_mirror::{Link, Rows, SessionParent, matches_parent, showing},
 };
-use crate::host::App;
-use beep_proto::{AgentStatus, MachineSession};
+use crate::{State, error::Result, host::App};
+use beep_mesh::machine::{listing, sessions};
+use beep_proto::{AgentStatus, MachineSession, SessionId, node::agent};
+use futures::{StreamExt, stream};
 use iroh::EndpointId;
+use serde::Serialize;
 use std::{collections::HashSet, sync::Arc};
+use tokio::time::timeout;
 
 /// `rows` with what this app knows on top: presence, deletes and moves under
 /// way, the user's titles and the starts it holds.
@@ -83,4 +89,117 @@ fn shown(fleet: &Fleet) -> Option<HashSet<EndpointId>> {
     fleet
         .mesh()
         .map(|_| showing(&fleet.online(), &fleet.status().connecting(), fleet.id()))
+}
+
+/// A member of a family: its row, and what it used.
+#[derive(Debug, Serialize)]
+pub struct FamilyAgent {
+    #[serde(flatten)]
+    session: SessionRow,
+    tokens: u64,
+    turns: u32,
+}
+
+/// The sessions under one root, across machines.
+#[derive(Debug, Serialize)]
+pub struct FamilyPage {
+    agents: Vec<FamilyAgent>,
+    more: bool,
+    needs_update: Vec<OutdatedMachine>,
+}
+
+/// The sessions under the root `session`, live and finished, on the online
+/// agent machines (or the one named).
+pub async fn agent_family(
+    fleet: State<Arc<Fleet>>,
+    machine_id: Option<String>,
+    session: SessionId,
+) -> Result<FamilyPage> {
+    let targets = hosts(&fleet)
+        .into_iter()
+        .filter(|host| machine_id.as_ref().is_none_or(|id| host.machine_id == *id));
+
+    let (fleet_ref, session) = (&*fleet, &session);
+    let asks = targets.map(|host| async move {
+        let Some(machine) = fleet_ref.member(&host.machine_id) else {
+            return (Vec::new(), false, None);
+        };
+        let outdated = OutdatedMachine {
+            machine_id: host.machine_id.clone(),
+            machine_name: host.machine_name.clone(),
+        };
+        let supported = machine == fleet_ref.id()
+            || newer_than(
+                fleet_ref.status().version(machine).as_deref(),
+                &BEFORE_FAMILY,
+            );
+        if !supported {
+            return (Vec::new(), false, Some(outdated));
+        }
+
+        let Ok(client) = fleet_ref.client(machine).await else {
+            return (Vec::new(), false, None);
+        };
+        match timeout(MACHINE_LIMIT, sessions::family(&client, session.clone())).await {
+            Ok(Ok(Some((members, more)))) => {
+                let rows = members
+                    .into_iter()
+                    .filter_map(|info| family_agent(fleet_ref, machine, info))
+                    .collect();
+                (rows, more, None)
+            }
+            Ok(Ok(None)) => (Vec::new(), false, Some(outdated)),
+            Ok(Err(_)) | Err(_) => (Vec::new(), false, None),
+        }
+    });
+
+    let results = stream::iter(asks)
+        .buffer_unordered(IN_FLIGHT)
+        .collect::<Vec<_>>()
+        .await;
+
+    let mut page = FamilyPage {
+        agents: Vec::new(),
+        more: false,
+        needs_update: Vec::new(),
+    };
+    for (agents, more, outdated) in results {
+        page.agents.extend(agents);
+        page.more |= more;
+        page.needs_update.extend(outdated);
+    }
+    page.agents.sort_by(|a, b| {
+        let (a, b) = (&a.session, &b.session);
+        b.started_at
+            .cmp(&a.started_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    page.needs_update
+        .sort_by(|a, b| a.machine_name.cmp(&b.machine_name));
+
+    Ok(page)
+}
+
+/// `info` of `machine` as a member row; `None` when it is being deleted.
+fn family_agent(
+    fleet: &Fleet,
+    machine: EndpointId,
+    info: agent::SessionInfo,
+) -> Option<FamilyAgent> {
+    let link = Link {
+        parent: info.parent.clone(),
+        reviewer: info.reviewer,
+    };
+    let (tokens, turns) = (info.tokens, info.turns);
+    let mut session = listing::beep_session(&fleet.host_of(machine), info);
+
+    overlay(fleet, &mut session).then(|| FamilyAgent {
+        session: SessionRow {
+            parent: link.parent(&session.machine_id),
+            background: link.background(),
+            ..SessionRow::from(session)
+        },
+        tokens,
+        turns,
+    })
 }

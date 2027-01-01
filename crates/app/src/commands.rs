@@ -188,7 +188,7 @@ commands! {
     store::view_memory::view_memory_forget(app, window, memory, prefix),
     fleet::agents::agent_hosts(fleet) async,
     fleet::agents::agent_timeline(fleet, machine_id, before, since, limit) async,
-    fleet::agents::agent_family(fleet, machine_id, session) async,
+    agents::overlay::agent_family(fleet, machine_id, session) async,
     fleet::events::mesh_topics(app, window, events, id, topics, paused) async,
     fleet::events::mesh_watch(app, window, fleet, events, id, topics, on_event, since) async,
     fleet::phone::mobile_paired(fleet) async,

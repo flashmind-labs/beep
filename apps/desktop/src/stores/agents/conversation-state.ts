@@ -1,5 +1,6 @@
 import type { AgentRow, OpenAgent } from "./agents-state.ts";
 import { isNativeSession } from "./native-session-state.ts";
+import { hides } from "./nesting-state.ts";
 
 type SessionId = Pick<AgentRow, "machine_id" | "agent" | "id">;
 
@@ -22,7 +23,8 @@ function activeConversations(rows: readonly AgentRow[]): AgentRow[] {
     unique.set(conversationKey(row), row);
   }
 
-  return [...unique.values()].filter(row => !row.parent && !isNativeSession(row.id) && row.status !== "ended" && row.status !== "closing");
+  const hidden = hides(rows);
+  return [...unique.values()].filter(row => !hidden(row) && !isNativeSession(row.id) && row.status !== "ended" && row.status !== "closing");
 }
 
 const activityAt = (row: AgentRow) => row.last_activity || row.started_at || 0;
