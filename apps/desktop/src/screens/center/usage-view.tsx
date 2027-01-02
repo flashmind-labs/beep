@@ -6,7 +6,7 @@ import { creditAmount, creditScope, providerName } from "../../ui/credits.ts";
 import { harnessMark, providerMark } from "../../ui/icons.tsx";
 import { duration, money, tokenCount } from "../../ui/format.ts";
 import { useDialogRef } from "../../ui/parts.tsx";
-import { APPLE } from "../../ui/platform.ts";
+import { nativeSessions } from "../../ui/tauri.ts";
 import { asOf, breakdown, charactersLeft, charactersUsed, filterOptions, FIVE_HOURS, harnessCost, harnessName, modelTotals, PERIODS, pillAccounts, pillPlans, planName, resetName, shortName, showsDollars, todayLine, voiceTitle, WARN_USED, windowName, windowUsed, type PeriodKey, type PlanLimits, type UsageFilter, type UsageTableRow, type UsageView, type VoiceUsage } from "../../stores/center/usage-state.ts";
 
 function Bar({ used }: { used: number }) { return <span className="bar"><i className={used > WARN_USED ? "warn" : ""} style={{ width: `${used}%` }} /></span>; }
@@ -45,9 +45,9 @@ function Voice({ voice, now }: { voice: VoiceUsage; now: number }) {
 export function useAccountLimits(sources: PlanLimits[]) {
   const { here, emailOf } = usePlanEmails(sources);
   const addressOf = (plan: PlanLimits) => (plan.email || emailOf(plan))?.trim().toLowerCase();
-  // The fleet keeps one Claude and Codex reading per account name, and only a Mac keeps its own
+  // The fleet keeps one Claude and Codex reading per account name, and only the Mac app keeps its own
   // over a newer one. Elsewhere their machine name says only who reported last.
-  const onThisComputer = (plan: DisplayPlan) => (APPLE || plan.agent === "agy") && (plan.localProfile ?? plan).machine_name === here;
+  const onThisComputer = (plan: DisplayPlan) => (nativeSessions() || plan.agent === "agy") && (plan.localProfile ?? plan).machine_name === here;
 
   // An account is a login, whichever machines read it. Another machine that sends no email
   // is taken to be on the login of the same-named profile, this computer's first. That is
