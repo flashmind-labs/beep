@@ -10,7 +10,7 @@ test("usage updates retain the open popover", async ({ page }) => {
     agent_profile_identity: { email: "personal@example.test", plan: "pro" },
   });
   const button = page.getByRole("button", { name: /Codex/ });
-  await expect(button.locator(".us-account")).toHaveAttribute("title", "personal@example.test");
+  await expect(button.locator(".us-plan")).toHaveAttribute("title", /personal@example\.test/);
   await expect(button).toHaveAccessibleName(/personal@example.test/);
   await button.click();
   const pop = page.getByRole("dialog", { name: "Plan usage and cost" });
@@ -27,13 +27,17 @@ test("usage updates retain the open popover", async ({ page }) => {
   })));
   // Work is also connected on another machine. Preserve the distinct remote account.
   limits.push({ ...limits[5], machine_name: "Server", email: "work@example.test", account: null, as_of: 10 });
+  // An older node sends no email: it joins the account of the same name, without replacing its numbers.
+  limits.push({ ...limits[5], machine_name: "Old server", account: null, as_of: 200, windows: [{ ...usage.limits[0].windows[0], used_percent: 99 }] });
   limits.push({ ...limits[5], account: null, as_of: 100, windows: [{ ...usage.limits[0].windows[0], used_percent: 47 }] });
   await page.evaluate(value => { window.__navigation.respond("usage_get", value); window.__navigation.notify("usage"); }, { ...usage, limits });
   await expect(pop.locator(".us-email")).toHaveText(["work@example.test", "personal@example.test", "work@example.test", "personal@alpha.test", "work@example.test"]);
   await expect(pop.getByRole("heading").last()).toContainText("Antigravity · AI Ultra");
-  await expect(page.locator(".us-pill .us-account")).toHaveText(["Other Mac", "Example", "personal", "work", "Alpha", "Example"]);
+  // One account a harness, this computer's.
+  await expect(page.locator(".us-pill .us-plan")).toHaveCount(3);
+  await expect(page.locator(".us-pill .us-plan").last()).toHaveAttribute("title", /work@example\.test/);
   await expect(page.locator(".us-pill")).not.toHaveAccessibleName(/Default/);
-  await expect(page.locator(".us-pill .us-reading b")).toHaveText(["18%", "63%", "18%", "63%", "18%", "47%"]);
+  await expect(page.locator(".us-pill .us-reading b")).toHaveText(["63%", "18%", "47%"]);
   await page.keyboard.press("Escape");
   await expect(pop).toHaveCount(0);
 });

@@ -65,8 +65,10 @@ const sourceKey = (source: PlanSource) => JSON.stringify([source.machine_name, s
 
 /// Resolve the native logins even when the usage popover has never been opened.
 /// A paired machine's unnamed profile must never borrow the Mac's email.
+/// `here` is this computer's name, null until read and where it has none.
 export function usePlanEmails(sources: PlanSource[]) {
   const [emails, setEmails] = useState(new Map<string, string>());
+  const [here, setHere] = useState<string | null>(null);
   useEffect(() => {
     const supported = sources.filter(s => supportsNativeSession(s.agent));
     if (!supported.length) return;
@@ -74,6 +76,7 @@ export function usePlanEmails(sources: PlanSource[]) {
     async function load() {
       const local = await localMachine();
       if (!active || !local) return;
+      setHere(local);
       for (const source of supported) {
         if (source.machine_name !== local) continue;
         const key = sourceKey(source);
@@ -92,5 +95,5 @@ export function usePlanEmails(sources: PlanSource[]) {
     void load().catch(() => {});
     return () => { active = false; };
   }, [sources]);
-  return (source: PlanSource) => emails.get(sourceKey(source));
+  return { here, emailOf: (source: PlanSource) => emails.get(sourceKey(source)) };
 }

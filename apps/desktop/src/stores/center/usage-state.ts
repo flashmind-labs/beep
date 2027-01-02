@@ -159,6 +159,20 @@ function pillWindows(windows: UsageWindow[]) {
   return [usage, fiveHour].filter(window => window !== null);
 }
 
+/// One plan a harness for the pill: this computer's, then the default account, then the freshest.
+export function pillAccounts<T extends PlanLimits>(plans: T[], onThisComputer: (plan: T) => boolean): T[] {
+  const rank = (plan: T) => (onThisComputer(plan) ? 2 : 0) + (plan.account === null ? 1 : 0);
+  const chosen = new Map<string, T>();
+
+  for (const plan of plans) {
+    if (!plan.windows.length) continue;
+    const held = chosen.get(plan.agent);
+    if (!held || rank(plan) > rank(held) || (rank(plan) === rank(held) && plan.as_of > held.as_of)) chosen.set(plan.agent, plan);
+  }
+
+  return [...chosen.values()];
+}
+
 export function pillPlans(limits: PlanLimits[]): PillPlan[] {
   return limits.flatMap(plan => {
     if (!plan.windows.length) return [];

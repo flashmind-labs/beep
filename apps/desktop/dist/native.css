@@ -159,9 +159,6 @@ body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .p
 body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) > .cc-top { grid-area: 1 / 3; z-index: 3; height: 42px; min-height: 0; padding: 0 4px 0 2px; border: 0 }
 body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) > .cc-top > :not(#tools, #usage, #bell, .vo-btn), .dict-btn, .dict-canvas, .dict-status { display: none }
 /* Keep usage in the session header, with extra readings reachable on narrow windows. */
-body:not(.mobile) .us-pill:has(.us-account) { max-width: min(52vw, 100%); flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none }
-body:not(.mobile) .us-pill .us-account { max-width: 10ch; overflow: hidden; text-overflow: ellipsis; font-size: inherit }
-body:not(.mobile) .us-pill:has(.us-account) .us-plan { flex: none }
 body:not(.mobile) .cc-main:has(> #pane-box:not([hidden]) > .dbar[data-view="agent"]) .us-pill { max-width: 44cqw; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none }
 /* Beside a narrow session (an unfolded phone), the pill keeps one reading a plan and any near its limit; its popover has the rest. */
 @container (max-width: 620px) {
