@@ -18,7 +18,7 @@ function Provider({ provider }: { provider: string }) {
   const mark = providerMark(provider);
   return mark ? <span className="us-mk">{mark}</span> : <span>{providerName(provider)}</span>;
 }
-type DisplayPlan = PlanLimits & { localProfile?: PlanLimits };
+type DisplayPlan = PlanLimits & { localProfile?: PlanLimits; holdsDefault?: boolean };
 function Limits({ plan, now }: { plan: DisplayPlan; now: number }) {
   const credits = plan.credits ?? [], single = !plan.windows.length && credits.length === 1;
   const profile = plan.localProfile ?? plan;
@@ -46,14 +46,14 @@ export function useAccountLimits(sources: PlanLimits[]) {
   const addressOf = (plan: PlanLimits) => (plan.email || emailOf(plan))?.trim().toLowerCase();
   const onThisComputer = (plan: DisplayPlan) => (plan.localProfile ?? plan).machine_name === here;
 
-  // An account is a login, whichever machines read it. A machine that sends no email is
-  // taken to be on the login of the same-named profile, this computer's first. That is a
-  // guess, so its numbers show only when no reading of the account names its email.
+  // An account is a login, whichever machines read it. Another machine that sends no email
+  // is taken to be on the login of the same-named profile, this computer's first. That is
+  // a guess, so its numbers show only when no reading of the account names its email.
   const accounts = new Map<string, PlanLimits[]>();
   for (const plan of sources) {
     const namesakes = sources.filter(other => other.agent === plan.agent && other.account === plan.account);
     const namesake = namesakes.find(other => other.machine_name === here && addressOf(other)) ?? namesakes.find(addressOf);
-    const email = addressOf(plan) ?? (namesake && addressOf(namesake));
+    const email = addressOf(plan) ?? (namesake && plan.machine_name !== here ? addressOf(namesake) : undefined);
     // One email can hold two plans, such as a personal and a team one.
     const key = JSON.stringify(email ? [plan.agent, "email", email, plan.plan] : [plan.agent, "name", plan.account]);
     const reads = accounts.get(key);
@@ -67,7 +67,9 @@ export function useAccountLimits(sources: PlanLimits[]) {
     const local = reads.find(plan => plan.machine_name === here);
     const named = reads.filter(addressOf);
     const recent = (named.length ? named : reads).reduce((held, plan) => plan.as_of > held.as_of || (plan.as_of === held.as_of && plan === local) ? plan : held);
-    return { ...recent, email: reads.map(addressOf).find(Boolean), localProfile: local === recent ? undefined : local };
+    const mine = reads.filter(plan => plan.machine_name === here);
+    const holdsDefault = (mine.length ? mine : reads).some(plan => plan.account === null);
+    return { ...recent, email: reads.map(addressOf).find(Boolean), localProfile: local === recent ? undefined : local, holdsDefault };
   });
   return { limits, addressOf, onThisComputer };
 }

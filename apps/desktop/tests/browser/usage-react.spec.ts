@@ -38,6 +38,17 @@ test("usage updates retain the open popover", async ({ page }) => {
   await expect(page.locator(".us-pill .us-plan").last()).toHaveAttribute("title", /work@example\.test/);
   await expect(page.locator(".us-pill")).not.toHaveAccessibleName(/Default/);
   await expect(page.locator(".us-pill .us-reading b")).toHaveText(["63%", "18%", "47%"]);
+  // A default account with nothing to show yields to another. This computer's reading without an
+  // email keeps its own numbers, not those of a same-named login elsewhere.
+  await page.evaluate(() => window.__navigation.respond("agent_profile_identity", { email: "", plan: "" }));
+  const plan = (agent: string, account: string | null, machine_name: string, minutes: number, used: number, email: string | null = null) =>
+    ({ ...usage.limits[0], agent, account, email, plan: null, machine_name, windows: [{ ...usage.limits[0].windows[0], minutes, used_percent: used }] });
+  const unnamed = [plan("codex", null, "Build box", 300, 0), plan("codex", "Spare", "Other Mac", 10_080, 80),
+    plan("agy", "Solo", "Build box", 10_080, 70), plan("agy", "Solo", "Server", 10_080, 10, "solo@example.test")];
+  await page.evaluate(value => { window.__navigation.respond("usage_get", value); window.__navigation.notify("usage"); }, { ...usage, limits: unnamed });
+  await expect(page.locator(".us-pill .us-reading b")).toHaveText(["80%", "70%"]);
+  await expect(pop.getByText("70% used")).toBeVisible();
+  await expect(pop.getByText("10% used")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(pop).toHaveCount(0);
 });

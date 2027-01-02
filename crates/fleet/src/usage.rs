@@ -160,10 +160,9 @@ async fn stream_machine(
                     SessionsReply::PlanUsage { usage } => {
                         let machine = mesh.name_of(id);
 
-                        // Mac subscriptions use local profile names. A remote CLI can have
-                        // a different login under the very same name (including None).
-                        let preferred = (cfg!(target_os = "macos") && machines.hosts())
-                            .then(|| mesh.name_of(machines.me()));
+                        // A desktop that hosts a node keeps its own reading. A remote CLI can
+                        // have a different login under the very same name (including None).
+                        let preferred = machines.hosts().then(|| mesh.name_of(machines.me()));
                         if store.run(move |store| store.hear(&machine, &usage, preferred.as_deref())).await? {
                             dirty.notify_one();
                         }
