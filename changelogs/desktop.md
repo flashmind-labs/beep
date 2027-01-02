@@ -7,6 +7,14 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.49] - 2027-01-02
+
+### Changed
+
+- Desktop: the usage pill in the top bar shows one account for each coding agent. On a Mac, this computer's account comes first. Elsewhere, the default account comes first.
+- Desktop: the pill does not show account names. Hover over it to see which account it is.
+- Desktop: the usage popover and the Limits page show one card for each account, not one card for each machine that uses the account.
+
 ## [0.11.48] - 2027-01-02
 
 ### Added

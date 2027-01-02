@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "beep-desktop"
-version = "0.11.48"
+version = "0.11.49"
 dependencies = [
  "anyhow",
  "arboard",
