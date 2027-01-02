@@ -1,5 +1,15 @@
 # Beep web changelog
 
+## [0.1.4] - 2027-01-02
+
+### Changed
+
+- Desktop and web: finished agents leave the left panel. It lists the ones that run or ask, and the one you have open. The Agents view keeps them all.
+
+### Fixed
+
+- Web: fixed turn error card alignment, readable foreground body text, duplicate error replies, and failed turn status when background subagents are running (#1943).
+
 ## [0.1.3] - 2027-01-01
 
 ### Added

@@ -7,6 +7,27 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.48] - 2027-01-02
+
+### Added
+
+- On desktop, choose which GitHub organizations to show, dismiss Home issues and see usage by agent account.
+- In the Mac app, browse coding agent chats by project and machine, organize them and control supported live sessions.
+
+### Changed
+
+- Desktop and web: finished agents leave the left panel. It lists the ones that run or ask, and the one you have open. The Agents view keeps them all.
+
+### Fixed
+
+- Fixed turn error card alignment, readable foreground body text, duplicate error replies, and failed turn status when background subagents are running on macOS, Windows and Linux (#1943).
+- Desktop chats keep text centered and let you scroll wide tables horizontally.
+- Mac: chats of extra Claude accounts show in history, open and continue in their account.
+
+### Security
+
+- Fixed a machine that had just joined your mesh being able to treat a companion as a full machine, from what it got when joining. The desktop that adds the machine needs this update.
+
 ## [0.11.47] - 2027-01-01
 
 ### Added

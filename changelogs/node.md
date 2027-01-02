@@ -2,6 +2,28 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.31] - 2027-01-02
+
+### Added
+
+- Runs Grok (Grok Build) sessions, and installs, updates and signs in to it.
+- Lists, moves and prices Grok sessions, and reads its custom agents. A community `grok` CLI is ignored.
+- On nodes, discover and control native sessions and see cached Codex models when the model probe fails.
+- On macOS and Linux nodes, beep-companion can list Codex chats started outside Beep and message the idle ones.
+
+### Changed
+
+- An agent started by another agent now closes one minute after its answer reaches the parent, if it has nothing left to do. A message from the parent opens it again with its conversation. Agents that cannot resume a conversation stay open.
+- Closing a working child agent from an app now marks it "Stopped by you" and tells the parent.
+
+### Fixed
+
+- Fixed ACP turn and session error messages to omit raw JSON metadata and drop duplicate synthetic error replies (#1943).
+
+### Security
+
+- Fixed a machine that had just joined your mesh being able to treat a companion as a full machine, from what it got when joining. The desktop that adds the machine needs this update.
+
 ## [0.9.30] - 2027-01-01
 
 ### Added
